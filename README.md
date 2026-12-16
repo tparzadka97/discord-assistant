@@ -1,0 +1,103 @@
+# Discord Personal Assistant
+
+A private Discord bot that logs workouts, calories and body weight, posts your YouTube uploads, and writes a daily plain-English market brief from your finance creators. You talk to it in normal sentences; Claude does the parsing.
+
+## What it does
+
+| When (ET) | What | Where |
+|---|---|---|
+| 6:45am | Today's split, last session's numbers, what to add, weigh-in reminder | #workouts |
+| 9:00am | Market brief from finance creators' last 24h of videos | #market-brief |
+| 8:00pm, 9:30pm | "X cal and Yg protein left before bed (10pm)" | #nutrition |
+| Every 30 min | New uploads from your subscriptions (Shorts skipped) | #youtube-feed |
+| Sunday 7pm | Weekly report and charts (lifts, weight trend, calories) | #assistant |
+| Monday 5am | Re-sync subscriptions, auto-flag new finance channels | #bot-logs |
+
+Change any of these in `config.yaml`, then restart.
+
+Examples of what you can type, in any channel:
+- `bench 185 3x8, incline db 60s 3x10, cable fly 40 3x12`
+- `2 eggs, 2 slices sourdough with butter, black coffee` or a **photo** of your plate
+- `protein bar 210 cal 20g protein` (exact numbers are used as-is)
+- `184.6` in the morning (weigh-in)
+- `save that as usual breakfast`, then later `usual breakfast`
+- `that was 2 eggs not 3`, `delete my last set`
+- `my goal is 2200 cal and 190g protein, cutting to 175`
+- `how's my bench trending?`, `what's left today?`, `what did my guys say about NVDA?`
+- `Meet Kevin isn't a finance channel`, `add Graham Stephan to finance`
+
+Slash commands: `/today` and `/test-job` (runs any scheduled job immediately).
+
+## One-time setup (about 20 minutes)
+
+### 1. Discord bot
+1. In Discord, create a server (**+**, then *Create My Own*, then *For me and my friends*).
+2. In User Settings, go to **Advanced** and turn on **Developer Mode**. Right-click the server icon and choose **Copy Server ID** (this is `DISCORD_GUILD_ID`). Right-click your own name and choose **Copy User ID** (this is `DISCORD_OWNER_ID`).
+3. Go to https://discord.com/developers/applications, choose **New Application**, open the **Bot** tab, click **Reset Token** and copy it (this is `DISCORD_TOKEN`). On the same page, turn on **Message Content Intent**.
+4. Open **OAuth2**, then **URL Generator**. Tick the `bot` and `applications.commands` scopes, then the permissions *Manage Channels, View Channels, Send Messages, Attach Files, Embed Links, Read Message History*. Open the generated URL and add the bot to your server.
+
+### 2. Claude API key
+At https://console.anthropic.com, create an API key (this is `ANTHROPIC_API_KEY`). Under **Limits**, set a monthly spend cap (for example $15).
+
+### 3. YouTube access (read-only)
+1. At https://console.cloud.google.com, create a project. Open **APIs & Services**, then **Library**, and enable **YouTube Data API v3**.
+2. Open the **OAuth consent screen**. Choose **External**, fill in the app name and your email, and add yourself under **Test users**.
+3. Open **Credentials**, then **Create credentials**, then **OAuth client ID**, with type **Desktop app**. Download the JSON file and save it as `client_secret.json` in this folder.
+4. Run the command below. A browser window opens; sign in and allow read-only access.
+   ```bash
+   .venv/bin/python scripts/youtube_auth.py
+   ```
+
+### 4. Secrets
+```bash
+cp .env.example .env
+```
+Open `.env` and paste in the four values.
+
+### 5. Run it
+Try it in the foreground first:
+```bash
+.venv/bin/python -m bot.main
+```
+The bot creates its channels and posts "Online" in #bot-logs. Message it in #assistant. Press Ctrl+C when you're done.
+
+Then install it as a background service. It starts at login, restarts if it crashes, and keeps the Mac awake while it runs on the power adapter:
+```bash
+./scripts/install_service.sh
+```
+
+### 6. Keep the Mac available
+- Leave it **plugged in** with the lid open, or closed with an external display. `caffeinate` prevents idle sleep, but closing the lid on battery still sleeps the Mac.
+- Optional: wake the Mac each morning even if it did fall asleep:
+  ```bash
+  sudo pmset repeat wakeorpoweron MTWRFSU 06:40:00
+  ```
+- If the Mac does sleep, jobs it missed run when it wakes, as long as they're still useful: the check-in within 2h, the brief within 8h, and reminders within 45 min.
+
+## Day-to-day
+- Logs: `logs/bot.log`; errors are also posted to #bot-logs.
+- Restart after editing config or code:
+  ```bash
+  launchctl kickstart -k gui/$(id -u)/com.assistant.discord
+  ```
+- Run the tests:
+  ```bash
+  .venv/bin/python -m pytest -q
+  ```
+- Data lives in `data/assistant.db` (SQLite). Back it up by copying that file.
+
+## Costs
+- Chat and logging use Claude Opus 5.5 at low effort, roughly 1–3¢ per message. The market brief uses Haiku 5.5 to read each transcript (fractions of a cent) plus one Opus call per day. Expect about **$5–15/month**. To roughly halve chat cost, set `models.main: claude-sonnet-5-5` in `config.yaml`.
+- YouTube: RSS feeds are free, and the subscription sync uses about 1 unit of the 10,000/day free quota.
+
+## Layout
+```
+bot/main.py        Discord client, slash commands, scheduled jobs
+bot/agent.py       Claude tool-use loop + tool definitions
+bot/fitness.py     sets, PRs, est. 1RM, progression, morning check-in
+bot/nutrition.py   meals, goals, reminders, weight trend, maintenance estimate
+bot/youtube.py     subscriptions, RSS polling, transcripts
+bot/market.py      per-video extraction + daily brief
+bot/scheduler.py   wall-clock scheduler that survives Mac sleep
+bot/charts.py      weekly report
+```

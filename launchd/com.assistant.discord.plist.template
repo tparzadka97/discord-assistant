@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.assistant.discord</string>
+  <key>ProgramArguments</key>
+  <array>
+    <!-- caffeinate keeps the Mac from idle-sleeping while the bot runs (on power adapter) -->
+    <string>/usr/bin/caffeinate</string>
+    <string>-is</string>
+    <string>__ROOT__/.venv/bin/python</string>
+    <string>-m</string>
+    <string>bot.main</string>
+  </array>
+  <key>WorkingDirectory</key><string>__ROOT__</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>__ROOT__/logs/launchd.out.log</string>
+  <key>StandardErrorPath</key><string>__ROOT__/logs/launchd.err.log</string>
+</dict>
+</plist>

@@ -1,0 +1,16 @@
+discord.py>=2.4
+anthropic>=1.0
+python-dotenv>=1.0
+PyYAML>=6.0
+feedparser>=6.0
+youtube-transcript-api>=1.0
+google-api-python-client>=2.100
+google-auth-oauthlib>=1.2
+matplotlib>=3.8
+pydantic>=2.6
+pytest>=8.0
+pytest-asyncio>=0.23
+# Newest cryptography has no prebuilt wheel for Intel Macs; this pin keeps installs fast.
+cryptography<49
+
+google-genai

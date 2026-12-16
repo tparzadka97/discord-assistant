@@ -1,0 +1,39 @@
+timezone: America/New_York
+
+models:
+  main: claude-opus-5-5      # chat, calorie estimates, market brief
+  fast: claude-haiku-5-5     # per-video extraction, channel classification
+
+channels:            # created automatically on first start if missing
+  assistant: assistant
+  workouts: workouts
+  nutrition: nutrition
+  youtube: youtube-feed
+  market: market-brief
+  logs: bot-logs
+
+schedule:            # ET; "6:45 AM" style (24h like "18:30" also works)
+  morning_checkin: "6:45 AM"
+  market_brief: "9:00 AM"
+  calorie_reminders: ["8:00 PM", "9:30 PM"]
+  bedtime: "10:00 PM"
+  weekly_report: { day: sun, time: "7:00 PM" }
+  youtube_poll_minutes: 30
+  subscription_sync: { day: mon, time: "5:00 AM" }
+
+defaults:
+  weight_unit: lb
+  calorie_goal: 2400
+  protein_goal: 180
+  split_rotation: [push, pull, legs]
+  rep_target: 8        # hit this on every set -> suggest adding weight
+
+youtube:
+  finance_only: true   # only watch channels marked as finance; ignore the rest of your subscriptions
+  skip_shorts: true    # don't post Shorts to #youtube-feed
+
+
+# Backup for when YouTube won't give a transcript (needs GEMINI_API_KEY in .env)
+gemini:
+  model: gemini-3.8-flash
+  daily_cap: 30   # most videos Gemini may process per day
