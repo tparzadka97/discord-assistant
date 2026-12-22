@@ -1,7 +1,7 @@
 """Web lookups, mostly restaurant and brand nutrition.
 
-The cheap model does the searching and hands back a short answer. Search results run to tens of thousands
-of tokens, so reading them with the main model would cost about ten times as much. It also means the model
+The fast model does the searching and hands back a short answer. Search results run to tens of thousands
+of tokens, so reading them with the main model would cost a lot more. It also means the model
 that reads web pages never sees the user's data and has no tools that could change it."""
 from __future__ import annotations
 
@@ -72,12 +72,15 @@ async def look_up(cfg: Config, request: str) -> dict:
               "user_location": {"type": "approximate", "timezone": str(cfg.tz)}, **shared},
              {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": searches,
               "max_content_tokens": 12000, **shared}]
+    # Haiku needs the extra thought to find the official page; Sonnet finds it without, for less
+    effort = "medium" if "haiku" in cfg.fast_model else "low"
     messages = [{"role": "user", "content": PROMPT.format(request=request)}]
     urls, inside = [], ""
     try:
         async with asyncio.timeout(TIME_LIMIT):
             for _ in range(4):
-                resp = await llm.create(cfg.fast_model, effort="medium", max_tokens=10000, tools=tools, messages=messages)
+                resp = await llm.create(cfg.fast_model, effort=effort, max_tokens=10000, tools=tools, messages=messages,
+                                        cache_control={"type": "ephemeral"})  # each step rereads the pages so far
                 more, text = _pages(resp)
                 urls, inside = urls + more, inside + text
                 if resp.stop_reason != "pause_turn":

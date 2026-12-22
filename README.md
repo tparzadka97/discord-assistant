@@ -28,7 +28,7 @@ Examples of what you can type, in any channel:
 
 Buttons under the cards log the usual things in one tap (same sets as last time, the suggested weight, foods you have often) and undo them. They only work while the Mac is awake; typed messages are caught up on later.
 
-Name a restaurant or brand and the bot looks up its published nutrition first, links the page it used and marks those foods "(looked up)" on the card. If nothing is published it estimates and says so. Foods it has looked up once aren't searched for again. A lookup takes about 15 seconds and costs roughly 3 to 12 cents; `web_lookup` in `config.yaml` limits or turns it off.
+Name a restaurant or brand and the bot looks up its published nutrition first, links the page it used and marks those foods "(looked up)" on the card. If nothing is published it estimates and says so. Foods it has looked up once aren't searched for again. A lookup takes about 15 seconds and costs about 15 cents; `web_lookup` in `config.yaml` limits or turns it off.
 
 Slash commands: `/today` and `/test-job` (runs any scheduled job immediately).
 
@@ -91,7 +91,7 @@ Then install it as a background service. It starts at login, restarts if it cras
 - Data lives in `data/assistant.db` (SQLite). It's backed up nightly to `data/backups/` and iCloud Drive (`backup` in `config.yaml`), keeping 14 days. To restore, stop the bot, copy a backup over `data/assistant.db`, and start it again.
 
 ## Costs
-- Chat and logging use Claude Opus 5.6 at low effort, roughly 1–3¢ per message. The market brief uses Haiku 5.5 to read each transcript (fractions of a cent) plus one Opus call per day. Expect about **$5–15/month**. To roughly halve chat cost, set `models.main: claude-sonnet-5-5` in `config.yaml`.
+- Everything runs on Claude Sonnet 5.6. Chat and logging cost roughly 1–2¢ per message, reading a video transcript about 2¢ (around $8/month at a dozen videos a day), the daily market brief about 3¢, and a restaurant lookup about 15¢. Expect about **$10–20/month**. To spend less, set `models.fast: claude-haiku-5-5` in `config.yaml`, which makes videos and lookups far cheaper.
 - YouTube: RSS feeds are free, and the subscription sync uses about 1 unit of the 10,000/day free quota.
 
 ## Layout

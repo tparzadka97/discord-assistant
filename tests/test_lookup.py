@@ -4,6 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace as NS
 
 import pytest
+from pydantic import BaseModel
 
 from bot import cards, llm, lookup, nutrition
 from bot.agent import MAX_LOOKUPS, TOOLS, Agent
@@ -52,7 +53,7 @@ def test_answer_leaves_out_what_was_said_before_the_search():
     assert llm.text_of(resp(text("Logged."))) == "Logged."
 
 
-def test_lookup_uses_the_cheap_model_and_resumes_a_paused_search(cfg, script):
+def test_lookup_uses_the_fast_model_and_resumes_a_paused_search(cfg, script):
     paused = [text("Searching."), NS(type="server_tool_use")]
     script.replies += [resp(*paused, stop="pause_turn"), resp(NS(type="web_search_tool_result", content=[]), text("Big Mac | 580"))]
     assert asyncio.run(lookup.look_up(cfg, "Big Mac")) == {"found": "Big Mac | 580"}
@@ -129,3 +130,17 @@ def test_lookups_are_limited_per_message_and_failures_dont_stop_the_reply(cfg, s
                for b in m["content"] if b["type"] == "tool_result"]
     assert "not enabled" in results[0]["content"] and json.loads(results[1]["content"]) == {"found": "food 1 | 100"}
     assert MAX_LOOKUPS == 2 and results[2]["is_error"] and "enough lookups" in results[2]["content"]
+
+
+def test_an_unusable_answer_is_asked_for_again(script):
+    class Shape(BaseModel):
+        n: int
+    script.replies += [resp(text('{"n"'), stop="schema_enforcement_failed"), resp(text('{"n": 3}'))]
+    assert asyncio.run(llm.fill_in("claude-sonnet-5-6", Shape, "count")).n == 3
+    script.replies += [resp(stop="refusal"), resp(text('{"n'), stop="max_tokens")]
+    with pytest.raises(RuntimeError, match="didn't finish"):
+        asyncio.run(llm.fill_in("claude-sonnet-5-6", Shape, "count"))
+
+
+def test_both_configured_models_can_fall_back(cfg):
+    assert cfg.main_model in llm.FALLBACK_MODELS and ("haiku" in cfg.fast_model or cfg.fast_model in llm.FALLBACK_MODELS)

@@ -9,7 +9,6 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-import anthropic
 from pydantic import BaseModel
 
 from . import gemini, llm, youtube
@@ -23,13 +22,13 @@ DISCLAIMER = "_Summary of what these creators said. Not financial advice._"
 
 class TickerTake(BaseModel):
     ticker: str          # e.g. NVDA, SPY, BTC
-    stance: str          # bullish | bearish | neutral
+    stance: Literal["bullish", "bearish", "neutral"]
     why: str             # one short sentence
 
 
 class VideoAnalysis(BaseModel):
     is_market_content: bool
-    overall_stance: str  # bullish | bearish | neutral | mixed
+    overall_stance: Literal["bullish", "bearish", "neutral", "mixed"]
     one_liner: str       # the whole video in one plain sentence
     summary: str         # one plain-English paragraph, 3-5 sentences
     tickers: list[TickerTake]
@@ -176,15 +175,8 @@ async def analyze_video(db: DB, cfg: Config, video: dict, now: datetime | None =
     transcript = await _transcript_or_notes(db, cfg, video, now, fallback_for_missing)
     if transcript is None:
         return None
-    resp = await llm.client().messages.parse(
-        model=cfg.fast_model,
-        max_tokens=4000,
-        output_config={"effort": "low"},
-        messages=[{"role": "user", "content": EXTRACT_PROMPT.format(
-            channel=video["channel"], title=video["title"], transcript=transcript)}],
-        output_format=VideoAnalysis,
-    )
-    analysis = resp.parsed_output.model_dump()
+    prompt = EXTRACT_PROMPT.format(channel=video["channel"], title=video["title"], transcript=transcript)
+    analysis = (await llm.fill_in(cfg.fast_model, VideoAnalysis, prompt, effort="low", max_tokens=8000)).model_dump()
     db.run("UPDATE yt_videos SET analysis = ?, analysis_error = NULL WHERE video_id = ?",
            (json.dumps(analysis), video["video_id"]))
     return analysis
@@ -255,16 +247,7 @@ async def build_brief(db: DB, cfg: Config, now: datetime, hours: int = 24) -> di
 
     tally = tally_tickers(items)
     prompt = BRIEF_PROMPT.format(today=f"{now:%A, %B %-d}", tally=json.dumps(tally, indent=1), analyses=json.dumps(items, indent=1))
-    for _ in range(2):
-        resp = await llm.create(
-            cfg.main_model, effort="medium", max_tokens=8000, messages=[{"role": "user", "content": prompt}],
-            output_config={"format": {"type": "json_schema", "schema": anthropic.transform_schema(BriefContent)}},
-        )
-        if resp.stop_reason == "end_turn":
-            break
-    else:
-        raise RuntimeError(f"the brief didn't finish ({resp.stop_reason})")
-    brief = BriefContent.model_validate_json(llm.text_of(resp)).model_dump()
+    brief = (await llm.fill_in(cfg.main_model, BriefContent, prompt, effort="medium", max_tokens=8000)).model_dump()
     brief |= {"date": now.date().isoformat(), "points": brief["points"][:MAX_POINTS], "coming_up": brief["coming_up"][:MAX_EVENTS],
               "tickers": _brief_tickers(brief["tickers"], tally),
               "videos": [{k: it[k] for k in ("channel", "title", "url")} for it in items]}

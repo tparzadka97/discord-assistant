@@ -1,4 +1,5 @@
 """YouTube transcript blocks: pause with backoff, post with a note, fill summaries in later."""
+import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -14,12 +15,8 @@ ANALYSIS = {"is_market_content": True, "overall_stance": "bullish", "one_liner":
             "summary": "Kevin thinks the dip is a buy.", "tickers": [], "key_points": []}
 
 
-class FakeClient:
-    def __init__(self):
-        self.messages = SimpleNamespace(parse=self.parse)
-
-    async def parse(self, **kw):
-        return SimpleNamespace(parsed_output=SimpleNamespace(model_dump=lambda: dict(ANALYSIS)))
+async def answers(model, **kw):
+    return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(ANALYSIS))])
 
 
 @pytest.fixture
@@ -28,7 +25,7 @@ def setup(db, monkeypatch):
     db.run("INSERT INTO yt_videos(video_id, channel_id, title, url, published_at, discovered_at) "
            "VALUES('vid00000001', 'c1', 'Market rebound', 'https://youtu.be/vid00000001', ?, ?)",
            (NOW.isoformat(), NOW.isoformat()))
-    monkeypatch.setattr(market.llm, "client", lambda: FakeClient())
+    monkeypatch.setattr(market.llm, "create", answers)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     calls = []
 

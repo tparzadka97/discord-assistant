@@ -1,8 +1,8 @@
 timezone: America/New_York
 
 models:
-  main: claude-opus-5-6      # chat, calorie estimates, market brief
-  fast: claude-haiku-5-5     # per-video extraction, channel classification
+  main: claude-sonnet-5-6    # chat, calorie estimates, market brief
+  fast: claude-sonnet-5-6    # reading video transcripts, web lookups, sorting channels; claude-haiku-5-5 is about 20x cheaper
 
 channels:            # created automatically on first start if missing
   assistant: assistant
