@@ -1,7 +1,7 @@
 timezone: America/New_York
 
 models:
-  main: claude-opus-5-5      # chat, calorie estimates, market brief
+  main: claude-opus-5-6      # chat, calorie estimates, market brief
   fast: claude-haiku-5-5     # per-video extraction, channel classification
 
 channels:            # created automatically on first start if missing
@@ -19,6 +19,7 @@ schedule:            # ET; "6:45 AM" style (24h like "18:30" also works)
   bedtime: "10:00 PM"
   weekly_report: { day: sun, time: "7:00 PM" }
   youtube_poll_minutes: 30
+  backup: "3:00 AM"    # runs when the Mac next wakes if it's asleep then
   subscription_sync: { day: mon, time: "5:00 AM" }
 
 defaults:
@@ -26,7 +27,14 @@ defaults:
   calorie_goal: 2400
   protein_goal: 180
   split_rotation: [push, pull, legs]
-  rep_target: 8        # hit this on every set -> suggest adding weight
+  rep_target: 0        # reps to hit on every set before suggesting more weight; 0 = go by what you usually do
+
+web_lookup:
+  max_searches: 3      # most web searches per lookup, for restaurant and brand nutrition; about 1 cent each. 0 turns it off
+
+backup:                # nightly copies; the first always goes to data/backups
+  copy_to: "~/Library/Mobile Documents/com~apple~CloudDocs/Discord Assistant Backups"   # iCloud Drive; remove to turn off
+  keep: 14             # days of copies to keep in each place
 
 youtube:
   finance_only: true   # only watch channels marked as finance; ignore the rest of your subscriptions

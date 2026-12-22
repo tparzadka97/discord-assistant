@@ -141,6 +141,13 @@ class DB:
         row = self.one("SELECT last_run FROM job_runs WHERE job = ?", (job,))
         return row["last_run"] if row else None
 
+    def restore_last_run(self, job: str, when_iso: str | None) -> None:
+        """Undo mark_run after a failed run, so the job counts as due again."""
+        if when_iso is None:
+            self.run("DELETE FROM job_runs WHERE job = ?", (job,))
+        else:
+            self.mark_run(job, when_iso)
+
     def mark_run(self, job: str, when_iso: str) -> None:
         self.run(
             "INSERT INTO job_runs(job, last_run) VALUES(?, ?) "

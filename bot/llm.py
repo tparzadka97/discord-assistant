@@ -8,7 +8,7 @@ import anthropic
 log = logging.getLogger(__name__)
 
 # Server-side refusal fallback ("default" routing) is supported on these models.
-FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5"}
+FALLBACK_MODELS = {"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 _client: anthropic.AsyncAnthropic | None = None
@@ -42,4 +42,7 @@ async def create(model: str, *, effort: str = "low", **kwargs):
 
 
 def text_of(resp) -> str:
-    return "".join(b.text for b in resp.content if b.type == "text").strip()
+    """The answer. Anything said before a web lookup ("Let me check their site") isn't part of it."""
+    blocks = list(resp.content)
+    after = max((i + 1 for i, b in enumerate(blocks) if b.type.endswith("_tool_result")), default=0)
+    return "".join(b.text for b in blocks[after:] if b.type == "text").strip()

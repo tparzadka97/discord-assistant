@@ -81,3 +81,60 @@ async def test_job_still_running_is_not_started_again(db):
     await s.tick()                          # previous run finished, so it may run again
     await asyncio.sleep(0)
     assert len(started) == 2
+
+
+async def _drain():
+    import asyncio
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def test_failed_job_is_retried_until_it_works(db):
+    """The Mac wakes before its Wi-Fi: the first try fails, a later one inside the grace window succeeds."""
+    from bot.scheduler import Scheduler
+    results, reported = [OSError("no network"), OSError("no network"), None], []
+
+    async def job():
+        if err := results.pop(0):
+            raise err
+
+    async def on_error(name, e):
+        reported.append(name)
+        raise OSError("Discord is unreachable too")
+
+    now = datetime.now(TZ)
+    s = Scheduler(db, TZ, on_error=on_error)
+    s.add(Job("poll", job, every_minutes=30))
+    db.mark_run("poll", (now - timedelta(minutes=31)).isoformat())
+
+    await s.tick(); await _drain()
+    assert len(results) == 2
+    await s.tick(); await _drain()
+    assert len(results) == 2                       # waits before trying again
+    s.retry_at["poll"] = now
+    await s.tick(); await _drain()
+    s.retry_at["poll"] = now
+    await s.tick(); await _drain()
+    assert results == [] and not s.failures and not s.retry_at
+    await s.tick(); await _drain()                 # worked, so it isn't due any more
+    assert reported == ["poll"]                    # one failure message, not one per try
+
+
+async def test_gives_up_after_the_last_retry(db):
+    from bot.scheduler import RETRY_MINUTES, Scheduler
+    tries, reported = [], []
+
+    async def job():
+        tries.append(1)
+        raise RuntimeError("broken")
+
+    async def on_error(name, e):
+        reported.append(str(e))
+
+    s = Scheduler(db, TZ, on_error=on_error)
+    s.add(Job("poll", job, every_minutes=30))
+    for _ in range(len(RETRY_MINUTES) + 4):
+        await s.tick(); await _drain()
+        s.retry_at = {k: datetime.now(TZ) for k in s.retry_at}
+    assert len(tries) == len(RETRY_MINUTES) + 1
+    assert reported == ["broken", f"gave up after {len(tries)} tries"]

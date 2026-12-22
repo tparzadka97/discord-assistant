@@ -22,8 +22,8 @@ async def test_overlapping_runs_post_once(db, monkeypatch):
         await release.wait()
         return {"summary": "s", "is_market_content": False}
 
-    async def post(key, text):
-        sent.append(text)
+    async def post(key, text="", embed=None, buttons=()):
+        sent.append(embed)
         await asyncio.sleep(0)
         return SimpleNamespace(id=len(sent))
 
@@ -44,7 +44,7 @@ async def test_failed_send_is_retried_next_poll(db, monkeypatch):
     db.run("INSERT INTO yt_videos(video_id, channel_id, title, url, published_at, discovered_at, analysis) "
            "VALUES('vid00000001', 'c1', 't', 'u', ?, ?, '{\"summary\": \"s\"}')", (NOW.isoformat(), NOW.isoformat()))
 
-    async def post(key, text):
+    async def post(key, text="", embed=None, buttons=()):
         raise RuntimeError("discord down")
 
     bot = SimpleNamespace(db=db, cfg=None, now=lambda: NOW, post=post)

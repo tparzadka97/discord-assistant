@@ -7,7 +7,9 @@ import logging
 import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
+import anthropic
 from pydantic import BaseModel
 
 from . import gemini, llm, youtube
@@ -39,6 +41,7 @@ EXTRACT_PROMPT = """Here is the transcript (or detailed notes) of a YouTube vide
 Extract what the creator actually thinks about the market and specific stocks. Be concrete and plain-English, as if explaining to a busy friend. Ignore sponsor reads, intros, and calls to subscribe.
 Leave out all self-promotion: the creator's own courses, paid groups, memberships, newsletters, apps, funds, brokerage or affiliate links, discount codes, sales deadlines, merch and giveaways. Don't mention that these exist, even in passing, and don't count them as key points. If part of the video is a sales pitch, summarize only the market content around it. If the whole video is a pitch with no real market content, set is_market_content to false and make the summary one sentence saying it's promotional with no market information.
 - summary: one paragraph of 3-5 short sentences saying what the video actually says, getting straight to the point (their main claim, the reasoning, and any specific stocks, price levels or dates). No hype words, no "in this video". If the title is clickbait, say what's really in it.
+- one_liner: their main market takeaway in one plain sentence, under 25 words. This is the headline on the post, so the no-promotion rule applies here too.
 - overall_stance: the creator's overall market mood: bullish, bearish, neutral, or mixed.
 - tickers: every stock/ETF/crypto they give an opinion on (use ticker symbols), with their stance and, in `why`, one short plain sentence (under 25 words) giving the creator's own reason for that stance: the specific thing they said that makes it bullish, bearish or neutral. Skip passing mentions with no opinion.
 - key_points: 2-5 short bullets of their main arguments or calls (price levels, catalysts, dates).
@@ -47,16 +50,45 @@ Leave out all self-promotion: the creator's own courses, paid groups, membership
 Transcript:
 {transcript}"""
 
-BRIEF_PROMPT = """Write today's market brief for the user's Discord, from the creator video analyses below (JSON). The user wants it super simple and to the point.
+class BriefPoint(BaseModel):
+    lead: str            # 2-4 words
+    text: str            # one short sentence
 
-Format (Discord markdown, under 1,700 characters):
-**Market mood: <Mostly bullish 🟢 / Mostly bearish 🔴 / Mixed 🟡 / Neutral ⚪>**  (one line on why)
-**Tickers people are talking about**
-• TICKER: consensus (e.g. 3 bullish, 1 bearish). One-line reason. (who)
-**Where they disagree**  (only if they do)
-**The gist**  3-5 bullets of what they're actually saying, plain English, no jargon.
 
-Use the ticker tally as ground truth for counts. Don't add opinions of your own and don't recommend trades.
+class BriefEvent(BaseModel):
+    when: str            # "Tue"
+    what: str            # a few words
+
+
+class BriefTicker(BaseModel):
+    names: list[str]     # the tally's names for it, the usual symbol first
+    short: str           # the reason in a few words, for the picture
+    reason: str          # one sentence, for the full brief
+
+
+class BriefContent(BaseModel):
+    mood: Literal["bullish", "bearish", "mixed", "neutral"]
+    headline: str
+    points: list[BriefPoint]
+    coming_up: list[BriefEvent]
+    tickers: list[BriefTicker]
+    disagreement: str    # empty if they don't
+
+
+MAX_POINTS, MAX_EVENTS, MAX_TICKERS = 3, 4, 8
+
+BRIEF_PROMPT = """Write today's market brief from the creator video analyses below (JSON). It goes on a small card the user glances at on their phone, so every word has to earn its place: plain English, no jargon, nothing said twice. Write prices with a dollar sign ("$46K").
+
+- mood: the overall mood across the creators.
+- headline: the one thing to know today, in one sentence under 18 words. Don't start with the mood; the card already shows it.
+- points: the 3 most useful things they're saying (fewer if there isn't much). lead is 2-4 words naming the point ("Rally could fade"); text is one sentence under 16 words that adds to it. Name the creator only when it's one person's call.
+- coming_up: dated events in the next week that they mention, at most 4, soonest first. when is a weekday or date ("Tue", "Jan 6"), what is under 5 words ("Inflation report, GDP"). Empty if there are none.
+- tickers: up to 8, the most useful first. Leave out any with nothing worth knowing, like a passing mention. names holds the tally name; if the tally has the same company twice, list both, the usual symbol first. short is why, in under 30 characters ("Could drop to $40K", "Cheap after the selloff"). reason is one sentence under 20 words with the specifics.
+- disagreement: one sentence if two creators disagree about something, naming them. Otherwise empty.
+
+The app adds who said what and whether each ticker is bullish or bearish, so leave that out of short and reason. Report only what the creators said: no opinions of your own and no trade recommendations.
+
+Today is {today}.
 
 Ticker tally:
 {tally}
@@ -184,10 +216,32 @@ def finance_videos_since(db: DB, since: datetime) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-async def build_brief(db: DB, cfg: Config, now: datetime, hours: int = 24) -> str:
+def _stance(counts: dict) -> str:
+    if counts["bullish"] and counts["bearish"]:
+        return "mixed"
+    return "bullish" if counts["bullish"] else "bearish" if counts["bearish"] else "neutral"
+
+
+def _brief_tickers(picked: list[dict], tally: dict[str, dict]) -> list[dict]:
+    """Add who and which way from the tally, so the model can't get those wrong."""
+    out, used = [], set()
+    for t in picked:
+        names = [n for n in dict.fromkeys(n.upper().lstrip("$") for n in t["names"]) if n in tally and n not in used]
+        if not names:
+            continue
+        used.update(names)
+        rows = [tally[n] for n in names]
+        out.append({"symbol": names[0], "short": t["short"].strip().rstrip("."), "reason": t["reason"].strip(),
+                    "stance": _stance({k: sum(r[k] for r in rows) for k in ("bullish", "bearish", "neutral")}),
+                    "creators": list(dict.fromkeys(c for r in rows for c in r["creators"]))})
+    return out[:MAX_TICKERS]
+
+
+async def build_brief(db: DB, cfg: Config, now: datetime, hours: int = 24) -> dict | str:
+    """What the brief card shows, or a sentence when there's nothing to show."""
     videos = finance_videos_since(db, now - timedelta(hours=hours))
     if not videos:
-        return "📉📈 No new videos from your finance creators in the last 24h."
+        return "No new videos from your finance creators in the last 24 hours."
     items, skipped = [], []
     for v in videos:
         a = json.loads(v["analysis"]) if v["analysis"] else await analyze_video(db, cfg, v)
@@ -196,21 +250,43 @@ async def build_brief(db: DB, cfg: Config, now: datetime, hours: int = 24) -> st
         elif a is None:
             skipped.append(v["title"])
     if not items:
-        return "No market-focused videos with transcripts in the last 24h." + (
-            f" (No transcript yet for: {', '.join(skipped)})" if skipped else "")
+        return "No market videos with transcripts in the last 24 hours." + (
+            f" No transcript yet for: {', '.join(skipped)}." if skipped else "")
 
     tally = tally_tickers(items)
-    resp = await llm.create(
-        cfg.main_model, effort="medium", max_tokens=8000,
-        messages=[{"role": "user", "content": BRIEF_PROMPT.format(
-            tally=json.dumps(tally, indent=1), analyses=json.dumps(items, indent=1))}],
-    )
-    body = llm.text_of(resp)
-    sources = "\n".join(f"• [{it['channel']}: {it['title'][:70]}](<{it['url']}>)" for it in items)
-    brief = f"{body}\n\n**Sources**\n{sources}\n{DISCLAIMER}"
+    prompt = BRIEF_PROMPT.format(today=f"{now:%A, %B %-d}", tally=json.dumps(tally, indent=1), analyses=json.dumps(items, indent=1))
+    for _ in range(2):
+        resp = await llm.create(
+            cfg.main_model, effort="medium", max_tokens=8000, messages=[{"role": "user", "content": prompt}],
+            output_config={"format": {"type": "json_schema", "schema": anthropic.transform_schema(BriefContent)}},
+        )
+        if resp.stop_reason == "end_turn":
+            break
+    else:
+        raise RuntimeError(f"the brief didn't finish ({resp.stop_reason})")
+    brief = BriefContent.model_validate_json(llm.text_of(resp)).model_dump()
+    brief |= {"date": now.date().isoformat(), "points": brief["points"][:MAX_POINTS], "coming_up": brief["coming_up"][:MAX_EVENTS],
+              "tickers": _brief_tickers(brief["tickers"], tally),
+              "videos": [{k: it[k] for k in ("channel", "title", "url")} for it in items]}
     db.run("INSERT INTO briefs(date, content) VALUES(?, ?) ON CONFLICT(date) DO UPDATE SET content = excluded.content",
-           (now.date().isoformat(), brief))
+           (brief["date"], brief_text(brief)))
     return brief
+
+
+def brief_text(b: dict) -> str:
+    """The whole brief in words: behind the card's button, and what the chat assistant reads."""
+    parts = [f"{STANCE_EMOJI[b['mood']]} **{b['mood'].capitalize()}.** {b['headline']}",
+             "\n".join(f"**{p['lead'].rstrip('.:')}.** {p['text']}" for p in b["points"])]
+    if b["tickers"]:
+        parts.append("**Why, stock by stock**\n" + "\n".join(
+            f"{STANCE_EMOJI[t['stance']]} **{t['symbol']}** {t['reason']} _({', '.join(t['creators'])})_" for t in b["tickers"]))
+    if b["disagreement"].strip():
+        parts.append(f"**Where they disagree**\n{b['disagreement']}")
+    if b["coming_up"]:
+        parts.append("**Coming up**\n" + "\n".join(f"{e['when']}: {e['what']}" for e in b["coming_up"]))
+    parts.append("**Videos**\n" + "\n".join(f"[{v['title'][:80]}](<{v['url']}>) · {v['channel']}" for v in b["videos"]))
+    parts.append(DISCLAIMER)
+    return "\n\n".join(p for p in parts if p)
 
 
 # ------------------------------------------------------------ per-video posts
@@ -241,11 +317,14 @@ def pending_videos(db: DB, hours: int = 24) -> list[dict]:
 SUMMARY_COMING = "_(YouTube is temporarily blocking transcript downloads. I'll add the summary here once it clears.)_"
 
 
+NO_SUMMARY = "_(No transcript available, so no summary.)_"
+
+
 def format_video_post(video: dict, analysis: dict | None, summary_coming: bool = False) -> str:
     tag = "💰 " if video.get("is_finance") else ""
     head = f"{tag}**{video['channel']}** · {video['title']}"
     if not analysis:
-        note = SUMMARY_COMING if summary_coming else "_(No transcript available, so no summary.)_"
+        note = SUMMARY_COMING if summary_coming else NO_SUMMARY
         return f"{head}\n{note}\n{video['url']}"
     lines = [head, analysis.get("summary") or analysis.get("one_liner", "")]
     if analysis.get("is_market_content"):

@@ -61,3 +61,25 @@ def test_cut_stall_insight(db, defaults):
     t = nutrition.weight_trend(db, today, defaults)
     assert t["change_per_week"] == 0
     assert "not losing" in t["insight"] and "1800" in t["insight"]
+
+
+def test_partly_logged_days_left_out_of_average(db, defaults):
+    for day, cal in (("2026-12-15", 2500), ("2026-12-16", 2300), ("2026-12-20", 510)):
+        nutrition.log_food(db, day, "t", [{"name": "x", "calories": cal}])
+    assert nutrition.avg_calories(db, date(2026, 12, 21), defaults, days=7) == (2400, 2, 1)
+    assert nutrition.avg_calories(db, date(2026, 12, 15), defaults, days=7) == (None, 0, 0)
+
+
+def test_trend_from_sparse_weigh_ins(db, defaults):
+    from bot import charts
+    db.set_setting("weight_direction", "bulk")
+    nutrition.log_weight(db, "2026-11-20", 154.1, "lb")
+    today = date(2026, 12, 20)
+    assert nutrition.weight_trend(db, today, defaults)["change_per_week"] is None   # one weigh-in isn't a trend
+    nutrition.log_weight(db, "2026-12-04", 152.0, "lb")
+    t = nutrition.weight_trend(db, today, defaults)
+    assert t["change_per_week"] == -1.05 and "2 weigh-ins" in t["change_based_on"]
+    assert t["latest"] == ("2026-12-04", 152.0) and t["days_since_weigh_in"] == 16
+    assert "going down" in t["warning"]
+    report = charts.weekly_text(db, today, defaults)
+    assert "152 lb on Dec 04 (16 days ago)" in report and "trying to bulk" in report

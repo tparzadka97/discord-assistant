@@ -72,3 +72,20 @@ def test_format_video_post():
     assert out.startswith("💰 **Meet Kevin** · Crash?") and "He thinks rates stay high." in out
     assert "Bearish 🔴" in out and "🔴 **SPY**" in out and "🟢 **NVDA**" in out and out.endswith("https://youtu.be/x")
     assert "No transcript" in format_video_post(v, None)
+
+
+async def test_agent_sends_logged_exercises_and_caches_prompt(db, monkeypatch):
+    from types import SimpleNamespace
+    from bot import agent as agent_mod
+    sent = {}
+
+    async def fake_create(model, **kwargs):
+        sent.update(kwargs)
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="ok")])
+
+    monkeypatch.setattr(agent_mod.llm, "create", fake_create)
+    agent = Agent(load_config(), db)
+    agent.run_tool("log_workout", {"exercises": [{"name": "hoist pec fly", "sets": [{"reps": 12, "weight": 155}]}]})
+    assert (await agent.handle(1, "workouts", "pec fly next")).text == "ok"
+    assert "Logged exercises, most recent first: hoist pec fly" in sent["messages"][-1]["content"][-1]["text"]
+    assert sent["system"][-1]["cache_control"] and not any("cache_control" in t for t in sent["tools"])

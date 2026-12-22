@@ -6,9 +6,9 @@ A private Discord bot that logs workouts, calories and body weight, posts your Y
 
 | When (ET) | What | Where |
 |---|---|---|
-| 6:45am | Today's split, last session's numbers, what to add, weigh-in reminder | #workouts |
-| 9:00am | Market brief from finance creators' last 24h of videos | #market-brief |
-| 8:00pm, 9:30pm | "X cal and Yg protein left before bed (10pm)" | #nutrition |
+| 6:45am | Today's split, last session's numbers, what to add, weigh-in reminder, with **Start workout** and **Log weight** buttons | #workouts |
+| 9:00am | Market brief from finance creators' last 24h of videos: the headline, three points, what's coming up, and a picture of which tickers they're for or against. "Full brief" has the reasons and links | #market-brief |
+| 8:00pm, 9:30pm | "X cal and Yg protein left before bed (10pm)", or a menu of your usual foods if the day looks half logged | #nutrition |
 | Every 30 min | New uploads from your subscriptions (Shorts skipped) | #youtube-feed |
 | Sunday 7pm | Weekly report and charts (lifts, weight trend, calories) | #assistant |
 | Monday 5am | Re-sync subscriptions, auto-flag new finance channels | #bot-logs |
@@ -25,6 +25,10 @@ Examples of what you can type, in any channel:
 - `my goal is 2200 cal and 190g protein, cutting to 175`
 - `how's my bench trending?`, `what's left today?`, `what did my guys say about NVDA?`
 - `Meet Kevin isn't a finance channel`, `add Graham Stephan to finance`
+
+Buttons under the cards log the usual things in one tap (same sets as last time, the suggested weight, foods you have often) and undo them. They only work while the Mac is awake; typed messages are caught up on later.
+
+Name a restaurant or brand and the bot looks up its published nutrition first, links the page it used and marks those foods "(looked up)" on the card. If nothing is published it estimates and says so. Foods it has looked up once aren't searched for again. A lookup takes about 15 seconds and costs roughly 3 to 12 cents; `web_lookup` in `config.yaml` limits or turns it off.
 
 Slash commands: `/today` and `/test-job` (runs any scheduled job immediately).
 
@@ -72,7 +76,7 @@ Then install it as a background service. It starts at login, restarts if it cras
   ```bash
   sudo pmset repeat wakeorpoweron MTWRFSU 06:40:00
   ```
-- If the Mac does sleep, jobs it missed run when it wakes, as long as they're still useful: the check-in within 2h, the brief within 8h, and reminders within 45 min.
+- If the Mac does sleep, jobs it missed run when it wakes, as long as they're still useful: the check-in within 2h, the brief within 8h, and reminders within 45 min. A job that fails, for example because Wi-Fi isn't back yet, is retried within the same limits.
 
 ## Day-to-day
 - Logs: `logs/bot.log`; errors are also posted to #bot-logs.
@@ -84,10 +88,10 @@ Then install it as a background service. It starts at login, restarts if it cras
   ```bash
   .venv/bin/python -m pytest -q
   ```
-- Data lives in `data/assistant.db` (SQLite). Back it up by copying that file.
+- Data lives in `data/assistant.db` (SQLite). It's backed up nightly to `data/backups/` and iCloud Drive (`backup` in `config.yaml`), keeping 14 days. To restore, stop the bot, copy a backup over `data/assistant.db`, and start it again.
 
 ## Costs
-- Chat and logging use Claude Opus 5.5 at low effort, roughly 1–3¢ per message. The market brief uses Haiku 5.5 to read each transcript (fractions of a cent) plus one Opus call per day. Expect about **$5–15/month**. To roughly halve chat cost, set `models.main: claude-sonnet-5-5` in `config.yaml`.
+- Chat and logging use Claude Opus 5.6 at low effort, roughly 1–3¢ per message. The market brief uses Haiku 5.5 to read each transcript (fractions of a cent) plus one Opus call per day. Expect about **$5–15/month**. To roughly halve chat cost, set `models.main: claude-sonnet-5-5` in `config.yaml`.
 - YouTube: RSS feeds are free, and the subscription sync uses about 1 unit of the 10,000/day free quota.
 
 ## Layout
@@ -95,9 +99,12 @@ Then install it as a background service. It starts at login, restarts if it cras
 bot/main.py        Discord client, slash commands, scheduled jobs
 bot/agent.py       Claude tool-use loop + tool definitions
 bot/fitness.py     sets, PRs, est. 1RM, progression, morning check-in
+bot/lookup.py      web lookups for restaurant and brand nutrition
 bot/nutrition.py   meals, goals, reminders, weight trend, maintenance estimate
 bot/youtube.py     subscriptions, RSS polling, transcripts
 bot/market.py      per-video extraction + daily brief
 bot/scheduler.py   wall-clock scheduler that survives Mac sleep
-bot/charts.py      weekly report
+bot/cards.py       what messages look like: cards, progress bars, buttons
+bot/charts.py      weekly report and market brief pictures
+bot/backup.py      nightly database copies
 ```
