@@ -9,7 +9,7 @@ A private Discord bot that logs workouts, calories and body weight, posts new vi
 | 6:45am | Today's split, last session's numbers, what to add, weigh-in reminder, with **Start workout** and **Log weight** buttons | #workouts |
 | 9:00am | Market brief from finance creators' last 24h of videos: the headline, three points, why they're for or against each ticker, and what's coming up. "Who said what" adds the names and links | #market-brief |
 | 8:00pm, 9:30pm | "X cal and Yg protein left before bed (10pm)", or a menu of your usual foods if the day looks half logged | #nutrition |
-| Every 30 min | New videos from your finance channels: a one-line summary and why they're bullish, bearish or mixed on each stock (Shorts and livestreams skipped). Set `finance_only: false` to get every subscription | #youtube-feed |
+| Every 30 min | New videos from your finance channels: a one-line summary and why they're bullish, bearish or mixed on each stock (Shorts and livestreams skipped). "Full summary" adds the main points. Set `finance_only: false` to get every subscription | #youtube-feed |
 | Sunday 7pm | Weekly report: workouts, calories, weight, each main lift up or down, and sets by muscle | #assistant |
 | Monday 5am | Re-sync subscriptions, auto-flag new finance channels | #bot-logs |
 
@@ -26,13 +26,21 @@ Examples of what you can type, in any channel:
 - `how's my bench trending?`, `what's left today?`, `what did my guys say about NVDA?`
 - `Meet Kevin isn't a finance channel`, `add Graham Stephan to finance`
 
-Buttons under the cards log the usual things in one tap (same sets as last time, the suggested weight, foods you have often) and undo them. They only work while the Mac is awake; typed messages from the last 12 hours are answered when it wakes.
+Buttons on the cards log the usual things in one tap (same sets as last time, the suggested weight, foods you have often, today's weigh-in), and **Undo** takes back what a card logged. **What's left** lists the rest of today's workout. Buttons only work while the Mac is awake; typed messages from the last 12 hours are answered when it wakes.
 
 Name a restaurant or brand and the bot looks up its published nutrition first, links the page it used and marks those foods "(looked up)" on the card. If nothing is published it estimates and says so. Foods it has looked up once aren't searched for again. A lookup takes about 15 seconds and costs about 15 cents; `web_lookup` in `config.yaml` limits or turns it off.
 
 Slash commands: `/today` and `/test-job` (runs any scheduled job immediately).
 
 ## One-time setup (about 20 minutes)
+
+You need a Mac with Python 3.12. Get the code and install what it uses, then run everything below from this folder:
+```bash
+git clone https://github.com/tparzadka97/discord-assistant.git
+cd discord-assistant
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
 
 ### 1. Discord bot
 1. In Discord, create a server (**+**, then *Create My Own*, then *For me and my friends*).
@@ -82,6 +90,7 @@ Then install it as a background service. It starts at login, restarts if it cras
 
 ## Day-to-day
 - Logs: `logs/bot.log`; errors are also posted to #bot-logs.
+- Scheduled posts arrive as plain words and turn into a card a moment later, so Discord marks them "edited". Phones show a card as a blank notification, and this gives them something to show.
 - Restart after editing config or code:
   ```bash
   launchctl kickstart -k gui/$(id -u)/com.assistant.discord
@@ -102,7 +111,7 @@ Then install it as a background service. It starts at login, restarts if it cras
 ```
 bot/main.py        Discord client, slash commands, scheduled jobs
 bot/agent.py       Claude tool-use loop + tool definitions
-bot/fitness.py     sets, PRs, est. 1RM, progression, morning check-in
+bot/fitness.py     sets, PRs, est. 1RM, what to lift next
 bot/lookup.py      web lookups for restaurant and brand nutrition
 bot/nutrition.py   meals, goals, reminders, weight trend, maintenance estimate
 bot/youtube.py     subscriptions, RSS polling, transcripts
@@ -116,5 +125,6 @@ bot/backup.py      nightly database copies
 bot/db.py          SQLite storage
 bot/config.py      reads config.yaml and .env
 scripts/           YouTube sign-in, background service install
+launchd/           template for the background service
 tests/             run with pytest
 ```
