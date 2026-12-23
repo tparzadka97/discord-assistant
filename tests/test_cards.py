@@ -195,12 +195,26 @@ async def test_reply_falls_back_to_text(bot):
 def test_video_card():
     video = {"video_id": "abcdefghijk", "title": "Top 5", "url": "https://www.youtube.com/watch?v=abcdefghijk", "channel": "Ricky"}
     analysis = {"is_market_content": True, "overall_stance": "mixed", "one_liner": "Short.", "summary": "Long.", "tickers": [
-        {"ticker": "$nvda", "stance": "Bullish", "why": ""}, {"ticker": "BTC", "stance": "bearish", "why": ""},
-        {"ticker": "MU", "stance": "bullish", "why": ""}]}
+        {"ticker": "$nvda", "stance": "Bullish", "why": "Real profits."}, {"ticker": "BTC", "stance": "bearish", "why": "Testing $46K."},
+        {"ticker": "MU", "stance": "bullish", "why": ""}, {"ticker": "NVDA", "stance": "bullish", "why": "Said twice."},
+        {"ticker": "SPY", "stance": "neutral", "why": "Just watching."}]}
     embed, buttons = cards.video_card(video, analysis)
-    assert embed.description == "Short." and [f.value for f in embed.fields] == ["NVDA, MU", "BTC"]
+    assert embed.description == "Short."
+    assert [(f.name, f.value, f.inline) for f in embed.fields] == [
+        ("🟢 Bullish", "- **NVDA** Real profits.\n- **MU**", False), ("🔴 Bearish", "- **BTC** Testing $46K.", False),
+        ("🟡 Mixed", "- **SPY** Just watching.", False)]
     assert [getattr(b, "label", None) or b.item.label for b in buttons] == ["Full summary", "Watch"]
     assert "No transcript" in cards.video_card(video, None)[0].description
+
+
+def test_video_card_keeps_every_stock_within_discords_limits():
+    video = {"video_id": "abcdefghijk", "title": "t" * 100, "url": "https://www.youtube.com/watch?v=abcdefghijk", "channel": "Ricky"}
+    tickers = [{"ticker": f"T{i}", "stance": "bullish", "why": "x" * 150} for i in range(25)]
+    embed, _ = cards.video_card(video, {"is_market_content": True, "overall_stance": "bullish", "one_liner": "o" * 200, "tickers": tickers})
+    shown = "\n".join(f.value for f in embed.fields)
+    assert all(f"**T{i}** " in shown for i in range(25))
+    assert all(len(f.value) <= 1024 for f in embed.fields) and len(embed) <= 6000 and len(embed.fields) <= 25
+    assert [f.name for f in embed.fields].count("🟢 Bullish") == 1
 
 
 def test_full_brief_card():

@@ -12,7 +12,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from . import gemini, llm, youtube
-from .config import Config
+from .config import Config, redact
 from .db import DB
 
 log = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ Leave out all self-promotion: the creator's own courses, paid groups, membership
 - summary: one paragraph of 3-5 short sentences saying what the video actually says, getting straight to the point (their main claim, the reasoning, and any specific stocks, price levels or dates). No hype words, no "in this video". If the title is clickbait, say what's really in it.
 - one_liner: their main market takeaway in one plain sentence, under 25 words. This is the headline on the post, so the no-promotion rule applies here too.
 - overall_stance: the creator's overall market mood: bullish, bearish, neutral, or mixed.
-- tickers: every stock/ETF/crypto they give an opinion on (use ticker symbols), with their stance and, in `why`, one short plain sentence (under 25 words) giving the creator's own reason for that stance: the specific thing they said that makes it bullish, bearish or neutral. Skip passing mentions with no opinion.
+- tickers: every stock/ETF/crypto they talk about (use ticker symbols), most important first, with their stance and, in `why`, one short plain sentence (under 20 words) giving the creator's own reason for that stance: the specific thing they said that makes it bullish, bearish or neutral. If they discuss one without taking a side, or see it both ways, use neutral and say what they said about it. Skip names dropped in passing with nothing said about them, and companies that aren't publicly traded, going by the video.
 - key_points: 2-5 short bullets of their main arguments or calls (price levels, catalysts, dates).
 - is_market_content: false if the video isn't really about markets/investing.
 
@@ -135,7 +135,7 @@ async def _transcript_or_notes(db: DB, cfg: Config, video: dict, now: datetime, 
     vid = video["video_id"]
 
     def fail(err: str) -> None:
-        db.run("UPDATE yt_videos SET analysis_error = ? WHERE video_id = ?", (err[:500], vid))
+        db.run("UPDATE yt_videos SET analysis_error = ? WHERE video_id = ?", (redact(err)[:500], vid))
 
     blocked = transcripts_paused(db, now)
     err = f"{BLOCKED_PREFIX}: paused until {transcript_block(db)['until']}" if blocked else ""
@@ -162,7 +162,7 @@ async def _transcript_or_notes(db: DB, cfg: Config, video: dict, now: datetime, 
             log.info("Used Gemini notes for %s", vid)
             return notes
         except Exception as e:
-            log.warning("Gemini fallback failed for %s: %s", vid, str(e)[:300])
+            log.warning("Gemini fallback failed for %s: %s", vid, redact(e)[:300])
             err += f" | gemini: {e}"
     fail(err)
     return None
@@ -315,7 +315,7 @@ def format_video_post(video: dict, analysis: dict | None, summary_coming: bool =
         stance = (analysis.get("overall_stance") or "").lower()
         mood = f"Mood: {stance.capitalize()} {STANCE_EMOJI.get(stance, '')}".strip()
         lines.append(f"📊 {mood}")
-        for t in analysis.get("tickers", [])[:8]:
+        for t in analysis.get("tickers", []):
             why = (t.get("why") or "").strip()
             lines.append(f"{STANCE_EMOJI.get(t['stance'].lower(), '⚪')} **{t['ticker'].upper().lstrip('$')}**"
                          + (f": {why[:200]}" if why else ""))

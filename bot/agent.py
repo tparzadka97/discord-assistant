@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import fitness, llm, lookup, market, nutrition
-from .config import Config
+from .config import Config, redact
 from .db import DB
 from .scheduler import fmt_time
 
@@ -324,7 +324,7 @@ class Agent:
                     results.append({"type": "tool_result", "tool_use_id": tu.id, "content": json.dumps(out, default=str)})
                 except Exception as e:  # report to the model so it can recover
                     log.exception("tool %s failed", tu.name)
-                    results.append({"type": "tool_result", "tool_use_id": tu.id, "content": f"Error: {e}", "is_error": True})
+                    results.append({"type": "tool_result", "tool_use_id": tu.id, "content": f"Error: {redact(e)}", "is_error": True})
             messages.append({"role": "user", "content": results})
         else:
             reply.text = "I got stuck in a loop on that one. Try rephrasing?"

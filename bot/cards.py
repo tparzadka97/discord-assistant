@@ -14,7 +14,7 @@ from .db import DB
 
 BLUE, GREEN, RED, AMBER, GRAY = 0x338CED, 0x0AAC23, 0xDC3C3D, 0xFBB315, 0x808080
 STANCE_COLOR = {"bullish": GREEN, "bearish": RED, "mixed": AMBER, "neutral": GRAY}
-MAX_LABEL, MAX_ID, MAX_DESC, MAX_BUTTONS = 80, 100, 4096, 25
+MAX_LABEL, MAX_ID, MAX_DESC, MAX_FIELD, MAX_BUTTONS = 80, 100, 4096, 1024, 25
 
 
 # ------------------------------------------------------------ buttons
@@ -310,6 +310,16 @@ def food_card(db: DB, day: str, now: datetime, defaults: dict, meal_ids: list[in
 
 
 # ------------------------------------------------------------ videos, brief, weekly report
+def _add_lines(embed: discord.Embed, name: str, lines: list[str]) -> None:
+    """A full-width section with one line each, carried on in another section when Discord's limit is reached."""
+    while lines:
+        n = len(lines)
+        while len("\n".join(lines[:n])) > MAX_FIELD:
+            n -= 1
+        embed.add_field(name=name, value="\n".join(lines[:n]), inline=False)
+        name, lines = "\u200b", lines[n:]
+
+
 def video_card(video: dict, analysis: dict | None, summary_coming: bool = False) -> tuple[discord.Embed, list]:
     embed = discord.Embed(title=video["title"][:256], url=video["url"], color=GRAY)
     embed.set_author(name=video["channel"][:256])
@@ -322,15 +332,13 @@ def video_card(video: dict, analysis: dict | None, summary_coming: bool = False)
     if analysis.get("is_market_content"):
         mood = (analysis.get("overall_stance") or "").lower()
         embed.color = STANCE_COLOR.get(mood, GRAY)
-        groups: dict[str, list[str]] = {"bullish": [], "bearish": [], "neutral": []}
+        groups: dict[str, dict[str, str]] = {"bullish": {}, "bearish": {}, "mixed": {}}  # mixed: no clear side
         for t in analysis.get("tickers", []):
-            sym = t["ticker"].upper().lstrip("$")
-            group = groups.get(t["stance"].lower(), groups["neutral"])
-            if sym not in group:
-                group.append(sym)
-        for stance, syms in groups.items():
-            if syms:
-                embed.add_field(name=f"{market.STANCE_EMOJI[stance]} {stance.capitalize()}", value=", ".join(syms)[:1024])
+            group = groups.get(t["stance"].lower(), groups["mixed"])
+            group.setdefault(t["ticker"].upper().lstrip("$"), (t.get("why") or "").strip())
+        for stance, stocks in groups.items():
+            _add_lines(embed, f"{market.STANCE_EMOJI[stance]} {stance.capitalize()}",
+                       [f"- **{sym}** {why}".strip()[:MAX_FIELD] for sym, why in stocks.items()])
         if mood:
             embed.set_footer(text=f"Mood: {mood}")
     return embed, [button("Full summary", "full", video["video_id"]), watch]

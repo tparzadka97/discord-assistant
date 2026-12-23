@@ -17,7 +17,7 @@ from discord import app_commands
 
 from . import backup, cards, charts, fitness, gemini, market, nutrition, youtube
 from .agent import Agent, Reply
-from .config import ROOT, Config, load_config
+from .config import Config, load_config, redact, RedactingFormatter, ROOT
 from .db import DB
 from .scheduler import WEEKDAYS, Job, Scheduler, fmt_time, parse_time
 
@@ -164,13 +164,13 @@ class AssistantBot(discord.Client):
             log.warning("channel %s not ready: %s", key, text[:80] or (embed and embed.title))
             return None
         extras = {k: v for k, v in (("file", file), ("embed", embed)) if v is not None} | _view(list(buttons))
-        *first, last = chunks(text) or [None]
+        *first, last = chunks(redact(text)) or [None]
         for part in first:
             await ch.send(part)
         return await ch.send(last, **extras)
 
     async def report_error(self, where: str, e: Exception) -> None:
-        await self.post("logs", f"⚠️ `{where}` failed: `{type(e).__name__}: {str(e)[:300]}`")
+        await self.post("logs", f"⚠️ `{where}` failed: `{type(e).__name__}: {redact(e)[:300]}`")
 
     def _is_for_me(self, msg: discord.Message) -> bool:
         if msg.author.bot or msg.author.id != self.cfg.owner_id or msg.guild is None:
@@ -303,7 +303,7 @@ class AssistantBot(discord.Client):
             except Exception as e:
                 self._tapped.discard(key)  # nothing was saved, so it can be tapped again
                 log.exception("button %s failed", custom_id)
-                return await inter.followup.send(f"That didn't work: {e}. You can type it instead.", ephemeral=True)
+                return await inter.followup.send(f"That didn't work: {redact(e)}. You can type it instead.", ephemeral=True)
             if reply is None:
                 await inter.followup.send(note, ephemeral=True)
                 return await inter.edit_original_response(view=cards.view_without(inter.message, used))
@@ -335,7 +335,7 @@ class AssistantBot(discord.Client):
             except Exception as e:
                 nutrition.delete_food(self.db, ids)  # all or nothing, so picking again can't double up
                 log.exception("logging picked foods failed")
-                return await inter.followup.send(f"That didn't work: {e}. You can type it instead.", ephemeral=True)
+                return await inter.followup.send(f"That didn't work: {redact(e)}. You can type it instead.", ephemeral=True)
             self._picked.add(inter.message.id)
             note = f"Logged {', '.join(v.partition(':')[2] for v in picked)}."
             self.agent.remember_tap(inter.channel_id, "Pick foods", note)
@@ -352,7 +352,7 @@ class AssistantBot(discord.Client):
         try:
             weight = nutrition.parse_weight(text, unit, last and last["weight"])
         except ValueError as e:
-            return await inter.response.send_message(str(e), ephemeral=True)
+            return await inter.response.send_message(redact(e), ephemeral=True)
         await inter.response.defer()
         async with self._channel_locks[inter.channel_id]:
             nutrition.log_weight(self.db, today.isoformat(), weight, unit)
@@ -622,8 +622,10 @@ class AssistantBot(discord.Client):
 def main() -> None:
     (ROOT / "logs").mkdir(exist_ok=True)
     handler = RotatingFileHandler(ROOT / "logs" / "bot.log", maxBytes=2_000_000, backupCount=3)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-                        handlers=[handler, logging.StreamHandler()])
+    handlers = [handler, logging.StreamHandler()]
+    for h in handlers:
+        h.setFormatter(RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=handlers)
     cfg = load_config()
     missing = [k for k, v in {"DISCORD_TOKEN": cfg.discord_token, "DISCORD_OWNER_ID": cfg.owner_id,
                               "DISCORD_GUILD_ID": cfg.guild_id}.items() if not v]
