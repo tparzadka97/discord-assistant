@@ -9,7 +9,7 @@ A private Discord bot that logs workouts, calories and body weight, posts new vi
 | 6:45am | Today's split, last session's numbers, what to add, weigh-in reminder, with **Start workout** and **Log weight** buttons | #workouts |
 | 9:00am | Market brief from finance creators' last 24h of videos: the headline, three points, what's coming up, and a picture of which tickers they're for or against. "Full brief" has the reasons and links | #market-brief |
 | 8:00pm, 9:30pm | "X cal and Yg protein left before bed (10pm)", or a menu of your usual foods if the day looks half logged | #nutrition |
-| Every 30 min | New videos from your finance channels with a short summary (Shorts skipped). Set `finance_only: false` to get every subscription | #youtube-feed |
+| Every 30 min | New videos from your finance channels with a short summary (Shorts and livestreams skipped). Set `finance_only: false` to get every subscription | #youtube-feed |
 | Sunday 7pm | Weekly report and charts (lifts, weight trend, calories) | #assistant |
 | Monday 5am | Re-sync subscriptions, auto-flag new finance channels | #bot-logs |
 

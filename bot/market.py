@@ -157,7 +157,8 @@ async def _transcript_or_notes(db: DB, cfg: Config, video: dict, now: datetime, 
             and gemini.under_daily_cap(db, now, gem.get("daily_cap", gemini.DEFAULT_DAILY_CAP))):
         try:
             url = video.get("url") or f"https://www.youtube.com/watch?v={vid}"
-            notes = await gemini.video_notes(db, now, url, gem.get("model", gemini.DEFAULT_MODEL))
+            models = [gem.get("model", gemini.DEFAULT_MODEL), gem.get("backup_model", gemini.DEFAULT_BACKUP)]
+            notes = await gemini.video_notes(db, now, url, models)
             log.info("Used Gemini notes for %s", vid)
             return notes
         except Exception as e:
@@ -202,7 +203,7 @@ def finance_videos_since(db: DB, since: datetime) -> list[dict]:
     rows = db.q(
         "SELECT v.video_id, v.title, v.url, v.analysis, c.title AS channel FROM yt_videos v "
         "JOIN yt_channels c ON c.channel_id = v.channel_id "
-        "WHERE c.is_finance = 1 AND v.published_at >= ? ORDER BY v.published_at",
+        "WHERE c.is_finance = 1 AND v.skipped = 0 AND v.published_at >= ? ORDER BY v.published_at",
         (since.astimezone(timezone.utc).isoformat(),),
     )
     return [dict(r) for r in rows]

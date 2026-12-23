@@ -495,6 +495,8 @@ class AssistantBot(discord.Client):
         for v in new:
             if v["is_short"] and yt_cfg.get("skip_shorts", True):
                 self.db.run("UPDATE yt_videos SET posted = 1 WHERE video_id = ?", (v["video_id"],))
+            elif v.get("is_stream") and yt_cfg.get("skip_streams", True):
+                self.db.run("UPDATE yt_videos SET posted = 1, skipped = 1 WHERE video_id = ?", (v["video_id"],))
         await self.post_pending_videos(yt_cfg.get("summary_wait_hours", 3))
         await self.backfill_summaries()
         await self.announce_transcript_block()
@@ -508,9 +510,9 @@ class AssistantBot(discord.Client):
             waited = now - datetime.fromisoformat(v["discovered_at"])
             analysis = json.loads(v["analysis"]) if v["analysis"] else await market.analyze_video(
                 self.db, self.cfg, v, now, fallback_for_missing=waited >= timedelta(hours=1))
-            if analysis is None and waited < timedelta(hours=wait_hours):
-                continue  # try again next poll
             coming = analysis is None and market.was_blocked(self.db, v["video_id"])
+            if analysis is None and not coming and waited < timedelta(hours=wait_hours):
+                continue  # captions may just be late; try again next poll
             # The list above can be stale by now (the awaits above can take minutes, or hours across a
             # Mac sleep), so claim the video right before sending; another run may have posted it.
             if not self.db.claim_video_for_posting(v["video_id"]):

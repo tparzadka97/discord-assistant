@@ -39,9 +39,11 @@ backup:                # nightly copies; the first always goes to data/backups
 youtube:
   finance_only: true   # only watch channels marked as finance; ignore the rest of your subscriptions
   skip_shorts: true    # don't post Shorts to #youtube-feed
+  skip_streams: true   # leave livestreams out of the feed, the summaries and the market brief
 
 
 # Backup for when YouTube won't give a transcript (needs GEMINI_API_KEY in .env)
 gemini:
   model: gemini-3.8-flash
+  backup_model: gemini-3.5-flash-lite   # used when the first one is overloaded
   daily_cap: 30   # most videos Gemini may process per day

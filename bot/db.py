@@ -104,6 +104,8 @@ class DB:
             self.conn.execute("ALTER TABLE yt_videos ADD COLUMN message_id INTEGER")
         if "summary_pending" not in cols:
             self.conn.execute("ALTER TABLE yt_videos ADD COLUMN summary_pending INTEGER NOT NULL DEFAULT 0")
+        if "skipped" not in cols:  # livestreams: left out of the feed, the summaries and the brief
+            self.conn.execute("ALTER TABLE yt_videos ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0")
 
     # -- generic helpers -------------------------------------------------
     def q(self, sql: str, params: tuple | dict = ()) -> list[sqlite3.Row]:

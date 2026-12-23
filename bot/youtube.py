@@ -171,18 +171,21 @@ def _fetch_uploads_api(channels: list) -> dict[str, list[dict]]:
     return out
 
 
-def _mark_shorts(videos: list[dict]) -> None:
-    """Shorts are videos of 3 minutes or less. One API call per 50 videos."""
+def _mark_shorts_and_streams(videos: list[dict]) -> None:
+    """Shorts are videos of 3 minutes or less. Only livestreams (upcoming, live or finished) and premieres
+    have liveStreamingDetails. One API call per 50 videos."""
     if not videos:
         return
     yt = _api_client()
     for i in range(0, len(videos), 50):
         batch = videos[i:i + 50]
-        resp = yt.videos().list(part="contentDetails", id=",".join(v["video_id"] for v in batch)).execute()
+        resp = yt.videos().list(part="contentDetails,liveStreamingDetails", id=",".join(v["video_id"] for v in batch)).execute()
         durations = {it["id"]: parse_duration(it["contentDetails"].get("duration", "")) for it in resp.get("items", [])}
+        streams = {it["id"] for it in resp.get("items", []) if "liveStreamingDetails" in it}
         for v in batch:
             secs = durations.get(v["video_id"])
             v["is_short"] = secs is not None and 0 < secs <= 180
+            v["is_stream"] = v["video_id"] in streams
 
 
 def _parse_feed(channel_id: str) -> list[dict]:
@@ -251,9 +254,9 @@ async def poll_new_videos(db: DB, now: datetime, first_run_lookback_hours: int =
                 new.append({**e, "channel": ch["title"], "is_finance": bool(ch["is_finance"])})
     if used_api and new:
         try:
-            await asyncio.to_thread(_mark_shorts, new)
+            await asyncio.to_thread(_mark_shorts_and_streams, new)
         except Exception:
-            log.exception("could not check video lengths")
+            log.exception("could not check which videos are Shorts or streams")
     return new
 
 

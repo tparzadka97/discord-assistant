@@ -88,8 +88,8 @@ def test_videos_awaiting_summary_expire_after_window(setup):
 async def test_gemini_covers_a_block(setup, monkeypatch):
     db, used = setup.db, []
 
-    async def notes(db, now, url, model):
-        used.append((url, model))
+    async def notes(db, now, url, models):
+        used.append((url, models[0]))
         return "notes " * 100
 
     monkeypatch.setenv("GEMINI_API_KEY", "test")
@@ -106,7 +106,7 @@ async def test_gemini_covers_a_block(setup, monkeypatch):
 async def test_gemini_waits_for_captions_on_fresh_uploads(setup, monkeypatch):
     used = []
 
-    async def notes(db, now, url, model):
+    async def notes(db, now, url, models):
         used.append(url)
         return "notes " * 100
 
@@ -125,7 +125,7 @@ async def test_gemini_failure_and_daily_cap(setup, monkeypatch):
     from bot import gemini
     db = setup.db
 
-    async def boom(db, now, url, model):
+    async def boom(db, now, url, models):
         raise RuntimeError("quota")
 
     monkeypatch.setenv("GEMINI_API_KEY", "test")
@@ -140,3 +140,38 @@ async def test_gemini_failure_and_daily_cap(setup, monkeypatch):
         gemini._count_call(db, NOW)
     assert not gemini.under_daily_cap(db, NOW, 3) and gemini.under_daily_cap(db, NOW, 4)
     assert gemini.under_daily_cap(db, NOW + timedelta(days=1), 3)
+
+
+async def test_a_busy_gemini_model_hands_over_to_the_next(db, monkeypatch):
+    from bot import gemini
+
+    class Failed(Exception):
+        def __init__(self, status):
+            self.status_code = status
+
+    asked, failures = [], {"new": None}          # None: it never answered
+
+    async def ask(model, url, timeout):
+        asked.append(model)
+        if model in failures:
+            raise Failed(failures[model])
+        return SimpleNamespace(output_text="notes " * 100)
+
+    monkeypatch.setattr(gemini, "_ask", ask)
+    monkeypatch.setattr(gemini, "_resting", {})
+    assert "notes" in await gemini.video_notes(db, NOW, "u", ["new", "lite"])
+    assert asked == ["new", "lite"] and not gemini.under_daily_cap(db, NOW, 1)
+    await gemini.video_notes(db, NOW, "u", ["new", "lite"])
+    assert asked == ["new", "lite", "lite"]      # the busy one is left alone for a while
+
+    gemini._resting.clear()
+    failures.update(new=503, lite=503)           # both busy: fail, and don't use up the daily cap
+    with pytest.raises(Failed):
+        await gemini.video_notes(db, NOW, "u", ["new", "lite"])
+    assert gemini.under_daily_cap(db, NOW, 3)
+
+    gemini._resting.clear()
+    failures["new"], asked[:] = 400, []          # a bad request fails the same way everywhere
+    with pytest.raises(Failed):
+        await gemini.video_notes(db, NOW, "u", ["new", "lite"])
+    assert asked == ["new"]
