@@ -7,10 +7,10 @@ A private Discord bot that logs workouts, calories and body weight, posts new vi
 | When (ET) | What | Where |
 |---|---|---|
 | 6:45am | Today's split, last session's numbers, what to add, weigh-in reminder, with **Start workout** and **Log weight** buttons | #workouts |
-| 9:00am | Market brief from finance creators' last 24h of videos: the headline, three points, what's coming up, and a picture of which tickers they're for or against. "Full brief" has the reasons and links | #market-brief |
+| 9:00am | Market brief from finance creators' last 24h of videos: the headline, three points, why they're for or against each ticker, and what's coming up. "Who said what" adds the names and links | #market-brief |
 | 8:00pm, 9:30pm | "X cal and Yg protein left before bed (10pm)", or a menu of your usual foods if the day looks half logged | #nutrition |
-| Every 30 min | New videos from your finance channels with a short summary (Shorts and livestreams skipped). Set `finance_only: false` to get every subscription | #youtube-feed |
-| Sunday 7pm | Weekly report and charts (lifts, weight trend, calories) | #assistant |
+| Every 30 min | New videos from your finance channels: a one-line summary and why they're bullish, bearish or mixed on each stock (Shorts and livestreams skipped). Set `finance_only: false` to get every subscription | #youtube-feed |
+| Sunday 7pm | Weekly report: workouts, calories, weight, each main lift up or down, and sets by muscle | #assistant |
 | Monday 5am | Re-sync subscriptions, auto-flag new finance channels | #bot-logs |
 
 Change any of these in `config.yaml`, then restart.
@@ -111,7 +111,7 @@ bot/gemini.py      backup video summaries when there's no transcript
 bot/llm.py         shared Claude API settings, retries and fallback
 bot/scheduler.py   wall-clock scheduler that survives Mac sleep
 bot/cards.py       what messages look like: cards, progress bars, buttons
-bot/charts.py      weekly report and market brief pictures
+bot/weekly.py      the numbers in the weekly report
 bot/backup.py      nightly database copies
 bot/db.py          SQLite storage
 bot/config.py      reads config.yaml and .env

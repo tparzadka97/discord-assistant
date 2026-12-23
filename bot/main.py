@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import io
 import json
 import logging
 from collections import defaultdict
@@ -15,7 +14,7 @@ import aiohttp
 import discord
 from discord import app_commands
 
-from . import backup, cards, charts, fitness, gemini, market, nutrition, youtube
+from . import backup, cards, fitness, gemini, market, nutrition, weekly, youtube
 from .agent import Agent, Reply
 from .config import Config, load_config, redact, RedactingFormatter, ROOT
 from .db import DB
@@ -44,11 +43,16 @@ def _view(buttons: list) -> dict:
     return {"view": view} if view else {}
 
 
+async def _video_card(video: dict, analysis: dict | None, coming: bool = False) -> cards.Card:
+    picture = await asyncio.to_thread(youtube.thumbnail_url, video["video_id"])
+    return cards.video_card(video, analysis, market.SUMMARY_COMING if coming else market.NO_SUMMARY, picture)
+
+
 class AssistantBot(discord.Client):
     def __init__(self, cfg: Config):
         intents = discord.Intents.default()
         intents.message_content = True
-        super().__init__(intents=intents)
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())  # cards quote video titles
         self.cfg = cfg
         self.db = DB(cfg.db_path)
         self.agent = Agent(cfg, self.db)
@@ -58,7 +62,7 @@ class AssistantBot(discord.Client):
         self._started = False
         self._handling: set[int] = set()       # message ids being answered right now
         self._channel_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
-        self._tapped: set[tuple[int, str]] = set()   # (message id, button) already used
+        self._tapped: dict[tuple[int, str], str] = {}   # (message id, button) already used: what it undid, if anything
         self._picked: set[int] = set()               # messages whose food menu has been used
         self._ready_lock = asyncio.Lock()
         self._catchup_lock = asyncio.Lock()
@@ -103,10 +107,11 @@ class AssistantBot(discord.Client):
             if inter.user.id != self.cfg.owner_id:
                 return await inter.response.send_message("Not for you.", ephemeral=True)
             d = self.now().date().isoformat()
-            embed, buttons = cards.food_card(self.db, d, self.now(), self.cfg.defaults)
+            card = cards.food_card(self.db, d, self.now(), self.cfg.defaults)
             w = self.db.one("SELECT weight, unit FROM weights WHERE date = ?", (d,))
-            embed.description += "\n**Weigh-in**\n" + (f"{w['weight']:g} {w['unit']}" if w else cards.NOT_WEIGHED)
-            await inter.response.send_message(embed=embed, **_view(buttons + ([] if w else [cards.weigh_button()])))
+            card.sections.append([f"⚖️ {w['weight']:g} {w['unit']}" if w else cards.NOT_WEIGHED])
+            card.buttons += [] if w else [cards.weigh_button()]
+            await inter.response.send_message(view=cards.Post(cards=[card]).layout())
 
     async def setup_hook(self) -> None:
         guild = discord.Object(id=self.cfg.guild_id)
@@ -129,11 +134,27 @@ class AssistantBot(discord.Client):
             # Before anything that can fail, so a network blip here can't leave the bot without its jobs.
             asyncio.create_task(self.sched.loop())
         try:
-            await self.post("logs", f"✅ Online at {self.now():%a} {fmt_time(self.now())} ET")
+            await self._say_online()
         except NETWORK_ERRORS as e:
             log.warning("couldn't post the online message: %s", e)
         if not self.db.one("SELECT 1 FROM yt_channels") and youtube.TOKEN_PATH.exists():
             asyncio.create_task(self.sched.run_job(self.sched.jobs["subscription_sync"]))
+
+    async def _say_online(self) -> None:
+        """One message that keeps itself current, instead of a new one for every restart."""
+        text = f"✅ Online since {self.now():%a, %b %-d} at {fmt_time(self.now())} ET"
+        ch, before = self.ch.get("logs"), self.db.get_setting("online_message")
+        if ch and before:
+            message = ch.get_partial_message(before)
+            try:
+                if ch.last_message_id == before:
+                    await message.edit(content=text)
+                    return
+                await message.delete()  # there's news below it, so it moves back to the bottom
+            except discord.HTTPException as e:  # already gone, or edited too often this hour
+                log.info("couldn't update the online message: %s", e)
+        if msg := await self.post("logs", text):
+            self.db.set_setting("online_message", msg.id)
 
     async def _find_channels(self, guild: discord.Guild, tries: int = 10) -> None:
         # Ask Discord for the channel list instead of trusting the cache: right after a fresh login the
@@ -157,17 +178,36 @@ class AssistantBot(discord.Client):
             self.ch[key] = ch
 
     # ------------------------------------------------------------ messaging
-    async def post(self, key: str, text: str = "", file: discord.File | None = None,
-                   embed: discord.Embed | None = None, buttons: list = ()) -> discord.Message | None:
-        ch = self.ch.get(key)
+    async def post(self, key: str, text: str = "", card: cards.Card | None = None, buttons: list = ()) -> discord.Message | None:
+        """buttons are for a plain message; a card has its own."""
+        ch, text = self.ch.get(key), redact(text)
         if ch is None:
-            log.warning("channel %s not ready: %s", key, text[:80] or (embed and embed.title))
+            log.warning("channel %s not ready: %s", key, text[:80] or (card and card.sections[0][0][:80]))
             return None
-        extras = {k: v for k, v in (("file", file), ("embed", embed)) if v is not None} | _view(list(buttons))
-        *first, last = chunks(redact(text)) or [None]
+        if card:
+            return await self._post_card(ch, cards.Post(text, [card]))
+        *first, last = chunks(text) or [None]
         for part in first:
             await ch.send(part)
-        return await ch.send(last, **extras)
+        return await ch.send(last, **_view(list(buttons)))
+
+    async def _post_card(self, ch: discord.TextChannel, post: cards.Post) -> discord.Message:
+        """Phones show a card as a notification without words, so it's sent as words and made a card right after."""
+        msg = await ch.send(post.notice()[:MAX_MSG])
+        for wait in (0, 5, 30):  # it's in the channel already, so failing (and posting it again) isn't an option
+            await asyncio.sleep(wait)
+            try:
+                await msg.edit(content=None, embeds=[], attachments=[], view=post.layout())
+                break
+            except NETWORK_ERRORS as e:
+                log.warning("couldn't make a message a card: %s", e)
+                if getattr(e, "status", None) == 400:
+                    first, *more = chunks(post.words())
+                    await msg.edit(content=first)
+                    for part in more:
+                        await ch.send(part)
+                    break
+        return msg
 
     async def report_error(self, where: str, e: Exception) -> None:
         await self.post("logs", f"⚠️ `{where}` failed: `{type(e).__name__}: {redact(e)[:300]}`")
@@ -211,52 +251,53 @@ class AssistantBot(discord.Client):
             except NETWORK_ERRORS as err:
                 log.warning("couldn't report the chat failure: %s", err)
             reply = Reply("Something went wrong on my end (details in #bot-logs). Try again in a minute?")
-        embeds, buttons = self._cards_for(reply, msg.channel.id)
-        extras = ({"embeds": embeds} if embeds else {}) | _view(buttons)
+        post = self._post_for(reply, msg.channel.id)
         try:
-            await self._send_reply(msg, reply.text, extras)
+            await self._send_reply(msg, reply.text, post)
         except discord.HTTPException:
-            if not extras:
+            if not (post.cards or post.buttons):
                 raise
             log.exception("Discord wouldn't take the card; sending text instead")
-            await self._send_reply(msg, "\n".join(p for p in (reply.text, cards.plain(embeds)) if p) or "Done.", {})
+            await self._send_reply(msg, cards.Post(reply.text, post.cards).words(), cards.Post())
 
-    async def _send_reply(self, msg: discord.Message, text: str, extras: dict) -> None:
-        """The first part is a reply, which is how catch_up knows the message was answered."""
-        parts = chunks(text) or [None]
-        for i, part in enumerate(parts):
-            last = extras if i == len(parts) - 1 else {}
-            if i == 0:
-                await msg.reply(part, mention_author=False, **last)
-            else:
-                await msg.channel.send(part, **last)
+    async def _send_reply(self, msg: discord.Message, text: str, post: cards.Post) -> None:
+        """The first part is a reply, which is how catch_up knows the message was answered. The cards go with the last."""
+        *first, post.text = chunks(text) or [""]
+        parts = [{"content": part} for part in first]
+        parts.append({"view": post.layout()} if post.cards or post.buttons else {"content": post.text or "Done."})
+        await msg.reply(**parts[0], mention_author=False)
+        for part in parts[1:]:
+            await msg.channel.send(**part)
 
-    def _cards_for(self, reply: Reply, channel_id: int) -> tuple[list[discord.Embed], list]:
-        """A problem drawing a card must never lose the answer itself."""
-        embeds, buttons = [], []
-        now = self.now()
+    def _post_for(self, reply: Reply, channel_id: int) -> cards.Post:
+        """The cards that go with an answer. A problem here must never lose the answer itself."""
+        post, now = cards.Post(), self.now()
         today = now.date().isoformat()
         try:
-            if reply.set_ids:
-                embed, b = cards.workout_card(self.db, reply.workout_day, reply.set_ids,
-                                              self._rep_goal(), now)
-                embeds.append(embed)
-                buttons += b
-            if reply.food_day:
-                embed, b = cards.food_card(self.db, reply.food_day, now, self.cfg.defaults, reply.meal_ids)
-                embeds.append(embed)
-                buttons = [x for x in buttons if x] + (b if not buttons else b[-1:] if reply.meal_ids else [])
+            for day, ids in self._by_day("sets s JOIN workouts w ON w.id = s.workout_id", "s.id", reply.set_ids).items():
+                post.cards.append(cards.workout_card(self.db, day, ids, self._rep_goal(), now))
+            meals = self._by_day("meals", "id", reply.meal_ids)
+            for day, ids in (meals or ({reply.food_day: []} if reply.food_day else {})).items():
+                post.cards.append(cards.food_card(self.db, day, now, self.cfg.defaults, ids))
             if reply.show_next:
-                embed, buttons = cards.next_card(self.db, today, self._plan(today), self._rep_goal())
-                embeds.append(embed)
+                post.cards.append(cards.next_card(self.db, today, self._plan(today), self._rep_goal()))
             workouts = self.ch.get("workouts")
-            if not embeds and len(reply.looked_up) == 1 and workouts and workouts.id == channel_id:
+            if not post.cards and len(reply.looked_up) == 1 and workouts and workouts.id == channel_id:
                 exercise = reply.looked_up[0]
                 if exercise not in fitness.exercises_on(self.db, today):  # about to do it: offer "same" as a button
-                    buttons += cards.exercise_buttons(self.db, fitness.last_session(self.db, exercise, today), self._rep_goal())
+                    last = fitness.last_session(self.db, exercise, today)
+                    post.buttons = [b for b in cards.exercise_buttons(self.db, last, self._rep_goal()) if b]
         except Exception:
             log.exception("couldn't build the cards")
-        return embeds, buttons
+        return post
+
+    def _by_day(self, table: str, key: str, ids: list[int]) -> dict[str, list[int]]:
+        """One message can log things for more than one day."""
+        days = defaultdict(list)
+        for i in ids:
+            if row := self.db.one(f"SELECT date FROM {table} WHERE {key} = ?", (i,)):
+                days[row["date"]].append(i)
+        return days
 
     def _rep_goal(self) -> int | None:
         return fitness.rep_goal(self.db, self.cfg.defaults)
@@ -275,15 +316,16 @@ class AssistantBot(discord.Client):
         if action == "left":
             if arg != self.now().date().isoformat():
                 return await inter.response.send_message("That card is from another day.", ephemeral=True)
-            embed, buttons = cards.left_card(self.db, arg, self._plan(arg), self._rep_goal())
-            return await inter.response.send_message(embed=embed, ephemeral=True, **_view(buttons))
+            card = cards.left_card(self.db, arg, self._plan(arg), self._rep_goal())
+            return await inter.response.send_message(view=cards.Post(cards=[card]).layout(), ephemeral=True)
         if action == "full":
             return await self._show_full_summary(inter, arg)
-        if action == "brief":
+        if action in ("who", "brief"):
             row = self.db.one("SELECT content FROM briefs WHERE date = ?", (arg,))
             if not row:
                 return await inter.response.send_message("I don't have that brief anymore.", ephemeral=True)
-            return await inter.response.send_message(embed=cards.full_brief_card(row["content"], date.fromisoformat(arg)), ephemeral=True)
+            card = (cards.who_said_what_card if action == "who" else cards.full_brief_card)(row["content"], date.fromisoformat(arg))
+            return await inter.response.send_message(view=cards.Post(cards=[card]).layout(), ephemeral=True)
         if action == "weigh":
             last = self.db.one("SELECT weight FROM weights ORDER BY date DESC LIMIT 1")
             return await inter.response.send_modal(cards.WeightModal(self._weight_unit(), last and last["weight"]))
@@ -295,30 +337,38 @@ class AssistantBot(discord.Client):
         key = (inter.message.id, custom_id)
         if key in self._tapped:  # double tap
             return
-        self._tapped.add(key)
+        self._tapped[key] = ""
         async with self._channel_locks[inter.channel_id]:  # in order with typed messages
-            used = self._used_on(inter.message.id)
             try:
                 note, reply = self._do_action(action, arg)
             except Exception as e:
-                self._tapped.discard(key)  # nothing was saved, so it can be tapped again
+                del self._tapped[key]  # nothing was saved, so it can be tapped again
                 log.exception("button %s failed", custom_id)
                 return await inter.followup.send(f"That didn't work: {redact(e)}. You can type it instead.", ephemeral=True)
             if reply is None:
                 await inter.followup.send(note, ephemeral=True)
-                return await inter.edit_original_response(view=cards.view_without(inter.message, used))
-            self.agent.remember_tap(inter.channel_id, label, note)
+                return await self._redraw(inter, self._post_now(inter))
+            self.agent.remember_tap(inter.channel_id, label, note.replace("\n-# ", ": "))
             if action == "undo":
-                return await self._show_undone(inter, used, arg, note)
-            await inter.edit_original_response(view=cards.view_without(inter.message, used))
-            await self._send_cards(inter, reply)
+                self._tapped[key] = note
+            await self._redraw(inter, self._post_now(inter))
+            if action != "undo":
+                await self._send_logged(inter, reply, note)
 
-    def _used_on(self, message_id: int) -> set[str]:
-        return {cid for mid, cid in self._tapped if mid == message_id}
+    async def _send_logged(self, inter: discord.Interaction, reply: Reply, note: str) -> None:
+        post = self._post_for(reply, inter.channel_id)
+        await inter.channel.send(view=(post if post.cards else cards.Post(note)).layout())
 
-    async def _send_cards(self, inter: discord.Interaction, reply: Reply) -> None:
-        embeds, buttons = self._cards_for(reply, inter.channel_id)
-        await inter.channel.send(embeds=embeds, **_view(buttons))
+    def _post_now(self, inter: discord.Interaction) -> cards.Post:
+        """The message a button is on, with every tap on it so far taken into account."""
+        used = {cid: note for (mid, cid), note in self._tapped.items() if mid == inter.message.id}
+        post = cards.read(inter.message).after(used)
+        w = self.db.one("SELECT weight, unit FROM weights WHERE date = ?", (self.now().date().isoformat(),))
+        return post.weighed(f"{w['weight']:g} {w['unit']}") if w and cards.weigh_button().custom_id in used else post
+
+    async def _redraw(self, inter: discord.Interaction, post: cards.Post) -> None:
+        # a message from before the cards had these three, and Discord won't take a layout next to them
+        await inter.edit_original_response(content=None, embeds=[], attachments=[], view=post.layout())
 
     async def on_foods_picked(self, inter: discord.Interaction, day: str, picked: list[str]) -> None:
         if inter.user.id != self.cfg.owner_id:
@@ -340,7 +390,7 @@ class AssistantBot(discord.Client):
             note = f"Logged {', '.join(v.partition(':')[2] for v in picked)}."
             self.agent.remember_tap(inter.channel_id, "Pick foods", note)
             await inter.edit_original_response(content=note, view=None)
-            await self._send_cards(inter, Reply(meal_ids=ids, food_day=day))
+            await self._send_logged(inter, Reply(meal_ids=ids, food_day=day), note)
 
     def _weight_unit(self) -> str:
         return nutrition.goals(self.db, self.cfg.defaults)["weight_unit"]
@@ -358,13 +408,13 @@ class AssistantBot(discord.Client):
             nutrition.log_weight(self.db, today.isoformat(), weight, unit)
             shown = f"{weight:g} {unit}"
             self.agent.remember_tap(inter.channel_id, "Log weight", f"Logged today's weigh-in: {shown}.")
-            embed, buttons = cards.weight_card(self.db, today, self.cfg.defaults)
-            if any((e.title or "").startswith("⚖️") for e in inter.message.embeds):  # changing it: redraw that card
-                return await inter.edit_original_response(embeds=[embed], **_view(buttons))
-            await inter.edit_original_response(
-                embeds=[cards.after_weigh_in(e, shown) for e in inter.message.embeds if e.type == "rich"],
-                view=cards.view_without(inter.message, self._used_on(inter.message.id) | {cards.weigh_button().custom_id}))
-            await inter.channel.send(embed=embed, **_view(buttons))
+            card = cards.weight_card(self.db, today, self.cfg.defaults)
+            self._tapped[(inter.message.id, cards.weigh_button().custom_id)] = ""
+            post = self._post_now(inter)
+            if any(map(cards.is_weight_card, post.cards)):  # changing it: redraw that card
+                return await self._redraw(inter, cards.Post(cards=[card]))
+            await self._redraw(inter, post)
+            await inter.channel.send(view=cards.Post(cards=[card]).layout())
 
     def _do_action(self, action: str, arg: str) -> tuple[str, Reply | None]:
         """Save what a button does: (what happened, what to draw). No Reply means nothing changed."""
@@ -372,9 +422,10 @@ class AssistantBot(discord.Client):
         today, now_iso = now.date().isoformat(), now.isoformat(timespec="seconds")
         if action == "undo":
             kind, ids = cards.parse_undo(self.db, arg)
+            names = cards.names_of(self.db, kind, ids)
             n, what = ((fitness.delete_sets(self.db, ids), "set") if kind == "s" else
                        (nutrition.delete_food(self.db, ids), "food item"))
-            return (f"Removed {n} {what}{'s' if n != 1 else ''}.", Reply()) if n else ("Those were already removed.", None)
+            return (f"Removed {n} {what}{'s' if n != 1 else ''}\n-# {names}", Reply()) if n else ("Those were already removed.", None)
         if action == "start":
             plan = self._plan(today)
             if not plan:
@@ -392,7 +443,7 @@ class AssistantBot(discord.Client):
             if not ids:
                 return f"{fitness.pretty_name(exercise)} is already logged today. If you did more, type the sets.", None
             if goal:
-                return f"Logged {exercise}, {fitness.fmt_sets(cards.unpack_sets(goal))}.", Reply(set_ids=ids, workout_day=today)
+                return f"Logged {exercise}, {fitness.fmt_sets(cards.unpack_sets(goal))}.", Reply(set_ids=ids)
             done = [exercise]
         elif action == "rest":
             if arg != today:
@@ -409,30 +460,15 @@ class AssistantBot(discord.Client):
             return f"Logged {arg}.", Reply(meal_ids=ids, food_day=today)
         else:
             raise ValueError(f"unknown button {action}")
-        return f"Logged {', '.join(done)}, same sets as last time.", Reply(set_ids=ids, workout_day=today)
-
-    async def _show_undone(self, inter: discord.Interaction, used: set[str], arg: str, note: str) -> None:
-        """Gray out the card that was undone. A message with both cards has the workout one first."""
-        embeds = [e for e in inter.message.embeds if e.type == "rich"]  # not link previews
-        gone = discord.Embed(title=note, color=cards.GRAY)
-        if embeds:
-            embeds[0 if arg[0] == "s" else -1] = gone
-        else:
-            embeds = [gone]
-        # with one card left there's nothing for the other buttons to go with
-        view = cards.view_without(inter.message, used) if len(embeds) > 1 else None
-        await inter.edit_original_response(embeds=embeds, view=view)
+        return f"Logged {', '.join(done)}, same sets as last time.", Reply(set_ids=ids)
 
     async def _show_full_summary(self, inter: discord.Interaction, video_id: str) -> None:
         row = self.db.one("SELECT v.title, v.analysis, c.title AS channel FROM yt_videos v "
                           "JOIN yt_channels c ON c.channel_id = v.channel_id WHERE v.video_id = ?", (video_id,))
         if not row or not row["analysis"]:
             return await inter.response.send_message("I don't have that summary any more.", ephemeral=True)
-        text = market.format_video_post({**dict(row), "url": ""}, json.loads(row["analysis"])).strip()
-        first, *more = chunks(text)
-        await inter.response.send_message(first, ephemeral=True)
-        for part in more:
-            await inter.followup.send(part, ephemeral=True)
+        card = cards.full_summary_card(dict(row), json.loads(row["analysis"]))
+        await inter.response.send_message(view=cards.Post(cards=[card]).layout(), ephemeral=True)
 
     async def catch_up(self, tries: int = 6) -> None:
         """Answer messages that arrived while the Mac was asleep or offline. Discord doesn't re-deliver
@@ -473,10 +509,10 @@ class AssistantBot(discord.Client):
     async def job_morning_checkin(self) -> None:
         today = self.now().date()
         weighed_in = nutrition.weighed_in(self.db, today.isoformat())
-        text = fitness.morning_checkin(self.db, today, self._rotation(), self._rep_goal(), weighed_in)
         plan = self._plan(today.isoformat())
-        embed, buttons = cards.checkin_card(text, bool(plan and plan["left"]), weighed_in)
-        await self.post("workouts", embed=embed, buttons=buttons)
+        split = plan["split"] if plan else fitness.next_split_on(self.db, today.isoformat(), self._rotation())
+        lifts = fitness.plan_lifts(self.db, plan, self._rep_goal()) if plan else []
+        await self.post("workouts", card=cards.checkin_card(split, plan, lifts, weighed_in))
 
     async def job_calorie_reminder(self) -> None:
         today = self.now().date().isoformat()
@@ -486,8 +522,8 @@ class AssistantBot(discord.Client):
             picker = cards.food_picker(nutrition.usual_foods(self.db, self.now()), today)
             await self.post("nutrition", text, buttons=[picker])
         elif text:
-            embed, buttons = cards.food_card(self.db, today, self.now(), self.cfg.defaults)
-            await self.post("nutrition", text.split("\nSo far:")[0], embed=embed, buttons=buttons)  # the card has the totals
+            card = cards.food_card(self.db, today, self.now(), self.cfg.defaults)
+            await self.post("nutrition", text.split("\nSo far:")[0], card)  # the card has the totals
 
     async def job_youtube_poll(self) -> None:
         yt_cfg = self.cfg.raw.get("youtube", {})
@@ -518,8 +554,7 @@ class AssistantBot(discord.Client):
             if not self.db.claim_video_for_posting(v["video_id"]):
                 continue
             try:
-                embed, buttons = cards.video_card(v, analysis, summary_coming=coming)
-                msg = await self.post("youtube", embed=embed, buttons=buttons)
+                msg = await self.post("youtube", card=await _video_card(v, analysis, coming))
             except BaseException:
                 self.db.run("UPDATE yt_videos SET posted = 0 WHERE video_id = ?", (v["video_id"],))
                 raise
@@ -535,14 +570,14 @@ class AssistantBot(discord.Client):
             analysis = await market.analyze_video(self.db, self.cfg, v, now)
             if analysis is None:
                 continue  # still blocked (loop stops next pass) or captions not there yet
-            embed, buttons = cards.video_card(v, analysis)
-            ch = self.ch.get("youtube")
+            ch, card = self.ch.get("youtube"), await _video_card(v, analysis)
             try:
                 if not (ch and v["message_id"]):
                     raise LookupError("no original message")
-                await ch.get_partial_message(v["message_id"]).edit(content=None, embed=embed, **_view(buttons))
+                await ch.get_partial_message(v["message_id"]).edit(
+                    content=None, embed=None, attachments=[], view=cards.Post(cards=[card]).layout())
             except (discord.HTTPException, LookupError):
-                await self.post("youtube", "📝 Summary for an earlier video:", embed=embed, buttons=buttons)
+                await self.post("youtube", text="📝 Summary for an earlier video:", card=card)
             self.db.run("UPDATE yt_videos SET summary_pending = 0 WHERE video_id = ?", (v["video_id"],))
 
     async def announce_transcript_block(self) -> None:
@@ -579,23 +614,10 @@ class AssistantBot(discord.Client):
     async def job_market_brief(self) -> None:
         async with self.ch["market"].typing():
             brief = await market.build_brief(self.db, self.cfg, self.now())
-        png = None
-        if isinstance(brief, dict):
-            try:
-                png = await asyncio.to_thread(charts.brief_picture, brief["tickers"])
-            except Exception:  # the card lists the tickers in words instead
-                log.exception("couldn't draw the market brief")
-        embed, buttons = cards.brief_card(brief, self.now(), has_picture=bool(png))
-        file = discord.File(io.BytesIO(png), filename="brief.png") if png else None
-        await self.post("market", embed=embed, file=file, buttons=buttons)
+        await self.post("market", card=cards.brief_card(brief, self.now()))
 
     async def job_weekly_report(self) -> None:
-        today = self.now().date()
-        text = charts.weekly_text(self.db, today, self.cfg.defaults)
-        title = f"Weekly report · {today - timedelta(days=6):%b %-d} to {today:%b %-d}"
-        png = await asyncio.to_thread(charts.weekly_chart, self.db, today, self.cfg.defaults)
-        file = discord.File(io.BytesIO(png), filename="weekly.png") if png else None
-        await self.post("assistant", embed=cards.weekly_card(title, text, bool(png)), file=file)
+        await self.post("assistant", card=cards.weekly_card(weekly.facts(self.db, self.now().date(), self.cfg.defaults)))
 
     async def job_backup(self) -> None:
         opts = self.cfg.raw.get("backup") or {}

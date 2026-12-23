@@ -22,8 +22,8 @@ async def test_overlapping_runs_post_once(db, monkeypatch):
         await release.wait()
         return {"summary": "s", "is_market_content": False}
 
-    async def post(key, text="", embed=None, buttons=()):
-        sent.append(embed)
+    async def post(key, text="", card=None):
+        sent.append(card)
         await asyncio.sleep(0)
         return SimpleNamespace(id=len(sent))
 
@@ -44,7 +44,7 @@ async def test_failed_send_is_retried_next_poll(db, monkeypatch):
     db.run("INSERT INTO yt_videos(video_id, channel_id, title, url, published_at, discovered_at, analysis) "
            "VALUES('vid00000001', 'c1', 't', 'u', ?, ?, '{\"summary\": \"s\"}')", (NOW.isoformat(), NOW.isoformat()))
 
-    async def post(key, text="", embed=None, buttons=()):
+    async def post(key, text="", card=None):
         raise RuntimeError("discord down")
 
     bot = SimpleNamespace(db=db, cfg=None, now=lambda: NOW, post=post)
@@ -66,15 +66,15 @@ async def test_a_blocked_video_posts_right_away_but_late_captions_are_waited_for
         err = "blocked: paused" if video["video_id"] == "blocked0001" else "transcript: none yet"
         db.run("UPDATE yt_videos SET analysis_error = ? WHERE video_id = ?", (err, video["video_id"]))
 
-    async def post(key, text="", embed=None, buttons=()):
-        sent.append(embed)
+    async def post(key, text="", card=None):
+        sent.append(str(card.sections))
         return SimpleNamespace(id=len(sent))
 
     monkeypatch.setattr(market, "analyze_video", analyze)
     bot = SimpleNamespace(db=db, cfg=None, now=lambda: NOW, post=post)
     await AssistantBot.post_pending_videos(bot, 3)
 
-    assert [(e.title, e.description) for e in sent] == [("blocked0001", market.SUMMARY_COMING)]
+    assert len(sent) == 1 and "blocked0001" in sent[0] and "once it clears" in sent[0]
     assert db.one("SELECT summary_pending FROM yt_videos WHERE video_id = 'blocked0001'")["summary_pending"] == 1
     assert db.one("SELECT posted FROM yt_videos WHERE video_id = 'nocaptions1'")["posted"] == 0
 

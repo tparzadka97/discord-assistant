@@ -124,7 +124,7 @@ def usual_foods(db: DB, now: datetime, n: int = 20) -> list[dict]:
         eaten = {r["date"]: r for r in same}
         if len(eaten) > 1:
             last = same[-1]
-            foods.append({"kind": "food", "name": last["name"], "label": _plain_name(last["name"]),
+            foods.append({"kind": "food", "name": last["name"], "label": _plain_name(last["name"]) or last["name"],
                           "calories": round(last["calories"]), "protein": round(last["protein"]), "eaten": eaten})
 
     def score(food: dict) -> float:
@@ -179,10 +179,10 @@ def reminder_text(summary: dict, bedtime: str) -> str | None:
         return None
     parts = []
     if cal_left > 0:
-        parts.append(f"**{cal_left} cal**")
+        parts.append(f"**{cal_left:,} cal**")
     if pro_left and pro_left > 0:
-        parts.append(f"**{pro_left}g protein**")
-    msg = f"⏰ You have {' and '.join(parts)} left before bed ({bedtime})."
+        parts.append(f"**{pro_left} g protein**")
+    msg = f"⏰ {' and '.join(parts)} left before bed ({bedtime})."
     if cal_left <= 0 < (pro_left or 0):
         msg = f"⏰ Calories are done ({-cal_left} over), but you're still {pro_left}g short on protein. A lean option: shake, Greek yogurt, egg whites."
     return msg + f"\nSo far: {t['calories']} cal / {t['protein']}g protein."

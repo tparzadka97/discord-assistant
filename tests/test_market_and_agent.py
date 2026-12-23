@@ -63,17 +63,6 @@ def test_extract_video_id():
     assert extract_video_id("hello") is None
 
 
-def test_format_video_post():
-    from bot.market import format_video_post
-    v = {"channel": "Meet Kevin", "title": "Crash?", "url": "https://youtu.be/x", "is_finance": 1}
-    a = {"is_market_content": True, "overall_stance": "bearish", "summary": "He thinks rates stay high.",
-         "tickers": [{"ticker": "$spy", "stance": "bearish", "why": ""}, {"ticker": "NVDA", "stance": "bullish", "why": ""}]}
-    out = format_video_post(v, a)
-    assert out.startswith("💰 **Meet Kevin** · Crash?") and "He thinks rates stay high." in out
-    assert "Bearish 🔴" in out and "🔴 **SPY**" in out and "🟢 **NVDA**" in out and out.endswith("https://youtu.be/x")
-    assert "No transcript" in format_video_post(v, None)
-
-
 async def test_agent_sends_logged_exercises_and_caches_prompt(db, monkeypatch):
     from types import SimpleNamespace
     from bot import agent as agent_mod

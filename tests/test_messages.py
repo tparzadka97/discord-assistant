@@ -29,8 +29,8 @@ class Typing:
 
 
 def message(id, text, channel, attachments=()):
-    async def reply(part, mention_author):
-        channel.sent.append(part)
+    async def reply(content, mention_author):
+        channel.sent.append(content)
     return SimpleNamespace(id=id, content=text, channel=channel, attachments=attachments, reply=reply)
 
 
@@ -107,6 +107,28 @@ async def test_ready_survives_no_network(bot, monkeypatch):
     await asyncio.sleep(0)
     assert set(bot.ch) == set(bot.cfg.channels) and len(tries) == 4
     assert started == [1]                  # jobs run even though the "Online" post failed, and only once
+
+
+async def test_online_message_keeps_itself_current(bot):
+    did, posted = [], []
+
+    class Message:
+        def __init__(self, id): self.id = id
+        async def edit(self, content): did.append(("edit", self.id))
+        async def delete(self): did.append(("delete", self.id))
+
+    async def post(key, text):
+        posted.append(text)
+        logs.last_message_id = 100 + len(posted)
+        return Message(logs.last_message_id)
+    logs = SimpleNamespace(last_message_id=None, get_partial_message=Message)
+    bot.ch, bot.post = {"logs": logs}, post
+    await bot._say_online()
+    await bot._say_online()                # nothing new below it: same message
+    assert len(posted) == 1 and did == [("edit", 101)] and posted[0].startswith("✅ Online since")
+    logs.last_message_id = 999             # an error was posted after it
+    await bot._say_online()
+    assert len(posted) == 2 and did[-1] == ("delete", 101) and bot.db.get_setting("online_message") == 102
 
 
 async def test_catch_up_tries_again(bot):

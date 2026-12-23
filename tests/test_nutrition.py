@@ -21,7 +21,7 @@ def test_reminder_text(db, defaults):
     assert "Nothing logged" in nutrition.reminder_text(nutrition.day_summary(db, d, defaults), "22:00")
     nutrition.log_food(db, d, "t", [{"name": "x", "calories": 1800, "protein": 120}])
     msg = nutrition.reminder_text(nutrition.day_summary(db, d, defaults), "22:00")
-    assert "600 cal" in msg and "60g protein" in msg
+    assert "600 cal" in msg and "60 g protein" in msg
     nutrition.log_food(db, d, "t", [{"name": "y", "calories": 700, "protein": 70}])
     assert nutrition.reminder_text(nutrition.day_summary(db, d, defaults), "22:00") is None
 
@@ -71,7 +71,7 @@ def test_partly_logged_days_left_out_of_average(db, defaults):
 
 
 def test_trend_from_sparse_weigh_ins(db, defaults):
-    from bot import charts
+    from bot import weekly
     db.set_setting("weight_direction", "bulk")
     nutrition.log_weight(db, "2026-11-20", 154.1, "lb")
     today = date(2026, 12, 20)
@@ -81,5 +81,6 @@ def test_trend_from_sparse_weigh_ins(db, defaults):
     assert t["change_per_week"] == -1.05 and "2 weigh-ins" in t["change_based_on"]
     assert t["latest"] == ("2026-12-04", 152.0) and t["days_since_weigh_in"] == 16
     assert "going down" in t["warning"]
-    report = charts.weekly_text(db, today, defaults)
-    assert "152 lb on Dec 04 (16 days ago)" in report and "trying to bulk" in report
+    facts = weekly.facts(db, today, defaults)
+    assert facts["numbers"][2] == ("Last weigh-in", "152 lb", ["16 days ago", "about -1.1 lb/week, from only 2 weigh-ins"])
+    assert facts["notes"][0] == "⚠️ You're trying to bulk, but your weight is going down."

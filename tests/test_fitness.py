@@ -47,13 +47,14 @@ def test_progression():
     assert "stay" in fitness.suggest_progression([{"reps": 8, "weight": 185}, {"reps": 6, "weight": 185}], 8, False)
 
 
-def test_morning_checkin(db):
+def test_whats_up_next(db):
     fitness.log_workout(db, "2026-11-05", "t", [{"name": "bench press", "muscle_group": "chest",
                                                   "sets": [{"reps": 8, "weight": 185}] * 3}], "push")
     fitness.log_workout(db, "2026-11-06", "t", [{"name": "barbell row", "sets": [{"reps": 8, "weight": 155}]}], "pull")
     fitness.log_workout(db, "2026-11-07", "t", [{"name": "squat", "sets": [{"reps": 5, "weight": 275}]}], "legs")
-    text = fitness.morning_checkin(db, date(2026, 11, 8), ["push", "pull", "legs"], 8, weighed_in=False)
-    assert "Up next: push" in text and "Bench press" in text and "190" in text and "weigh in" in text
+    plan = fitness.day_plan(db, "2026-11-08", ["push", "pull", "legs"])
+    assert plan["split"] == "push" and fitness.plan_lifts(db, plan, 8) == [
+        {"name": "Bench press", "tip": "try 190 (+5)", "goal": "190 lb", "step": "+5", "last": "185 × 8, 8, 8"}]
 
 
 def test_warmups_excluded(db):
@@ -65,8 +66,8 @@ def test_warmups_excluded(db):
     assert fitness.weekly_volume(db, date(2026, 11, 9), date(2026, 11, 9)) == {"other": 1}
     hist = fitness.exercise_history(db, "bench press")
     assert hist[0]["best_e1rm"] == fitness.e1rm(185, 8) and "(warm-up)" in hist[0]["sets"][0]
-    text = fitness.morning_checkin(db, date(2026, 11, 12), ["push"], 8, weighed_in=True)
-    assert "95 ×" not in text and "185 × 8" in text
+    [lift] = fitness.plan_lifts(db, fitness.day_plan(db, "2026-11-12", ["push"]), 8)
+    assert lift["last"] == "185 × 8"
 
 
 # Names as they were logged, and what was typed when the bot claimed they didn't exist.
@@ -134,7 +135,7 @@ def _s(weight, *reps):
 @pytest.mark.parametrize("last, earlier, expected", [
     (_s(70, 10, 10, 10), [_s(80, 12, 12, 12)], "stay at 70, aim for 11"),       # used to do more reps than this
     (_s(70, 10, 10, 10), [_s(70, 10, 10, 10)], "try 75"),                     # held twice: small step on a light lift
-    (_s(85, 10, 10, 10), [_s(70, 10, 10, 10)], "repeat 85 for 10 reps"),        # first time at this weight
+    (_s(85, 10, 10, 10), [_s(70, 10, 10, 10)], "one more day at 85 for 10 reps"),  # first time at this weight
     (_s(115, 15, 14, 12), [_s(85, 15, 15, 15)], "stay at 115, aim for 14"),
     (_s(130, 10, 10, 10), [_s(100, 15, 15, 15), _s(115, 15, 15, 15)], "stay at 130, aim for 12"),
     (_s(80, 10) + _s(85, 10, 10), [_s(80, 10, 10, 10)], "use 85 on every set"),

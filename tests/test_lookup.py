@@ -116,9 +116,8 @@ def test_looked_up_food_is_marked_and_remembered(cfg, script):
 def test_card_says_which_foods_were_looked_up(cfg):
     db = DB(":memory:")
     ids = nutrition.log_food(db, "2026-12-21", "2026-12-21T12:00:00", [{**ITEM, "looked_up": True}, {**ITEM, "name": "side salad"}], "text")["logged_entry_ids"]
-    embed, _ = cards.food_card(db, "2026-12-21", datetime(2026, 12, 21, 12, tzinfo=cfg.tz), cfg.defaults, ids)
-    shown = cards.plain([embed])
-    assert shown.count("(looked up)") == 1
+    card = cards.food_card(db, "2026-12-21", datetime(2026, 12, 21, 12, tzinfo=cfg.tz), cfg.defaults, ids)
+    assert cards.Post(cards=[card]).words().count("(looked up)") == 1
 
 
 def test_lookups_are_limited_per_message_and_failures_dont_stop_the_reply(cfg, script):

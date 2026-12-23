@@ -146,7 +146,7 @@ def log_workout(
     default_unit: str = "lb",
 ) -> dict:
     """exercises: [{name, muscle_group?, sets: [{reps, weight?, unit?, warmup?}]}]
-    Warm-up sets are stored but excluded from PRs, progression, volume and charts."""
+    Warm-up sets are stored but excluded from PRs, progression and volume."""
     workout_id = get_or_create_workout(db, day, split)
     logged, prs, new = [], [], {}
     for ex in exercises:
@@ -304,6 +304,19 @@ def next_time(db: DB, exercise: str, day: str, rep_target: int | None) -> str:
     return next_sets(db, exercise, day, rep_target)[0]
 
 
+def plan_lifts(db: DB, plan: dict, rep_target: int | None) -> list[dict]:
+    """What to lift for each exercise left in a day_plan: {name, goal, step, last, tip}. step is how much
+    more than last time ("+5"), empty when it isn't time to go up yet."""
+    short, out = [pretty_name(short_name(s["exercise"])) for s in plan["left"]], []
+    for s, name in zip(plan["left"], short):
+        tip, goal = next_sets(db, s["exercise"], s["date"], rep_target)
+        now, last = (max(x["weight"] for x in sets) for sets in (goal, s["sets"]))
+        out.append({"name": pretty_name(s["exercise"]) if short.count(name) > 1 else name, "tip": tip,
+                    "goal": f"{now:g} {s['sets'][0]['unit']}" if now > 0 else fmt_sets(goal),
+                    "step": f"+{now - last:g}" if now > last else "", "last": fmt_sets(s["sets"])})
+    return out
+
+
 def exercise_day(db: DB, day: str, exercise: str, rep_target: int | None) -> dict:
     """Everything a card says about one exercise on one day: {exercise, sets, record, facts}."""
     sets = [dict(r) for r in db.q(
@@ -417,7 +430,7 @@ def progression(sets: list[dict], rep_target: int | None, lower_body: bool,
     if rep_target or held_before:
         step = weight_step(top, lower_body)
         return f"try {top + step:g} (+{step:g})", at(top + step, done)
-    return f"repeat {top:g} for {min(working)} reps, then go up next time", at(top, done)
+    return f"one more day at {top:g} for {min(working)} reps, then go up", at(top, done)
 
 
 def suggest_progression(sets: list[dict], rep_target: int | None, lower_body: bool,
@@ -439,22 +452,6 @@ def _sessions_before(db: DB, exercise: str, day: str, n: int = 2) -> list[list[d
 def next_split_on(db: DB, day: str, rotation: list[str]) -> str | None:
     last = db.one("SELECT split FROM workouts WHERE date < ? ORDER BY date DESC LIMIT 1", (day,))
     return next_split(rotation, last["split"] if last else None)
-
-
-def morning_checkin(db: DB, today: date, rotation: list[str], rep_target: int | None, weighed_in: bool) -> str:
-    plan = day_plan(db, today.isoformat(), rotation)
-    split = plan["split"] if plan else next_split_on(db, today.isoformat(), rotation)
-    lines = [f"**Good morning! Up next: {split or 'your choice'}**"]
-    if plan:
-        lines.append(f"Last {split} day was {date.fromisoformat(plan['last_day']):%A, %b %-d}:")
-        for s in plan["left"]:
-            tip = next_time(db, s["exercise"], s["date"], rep_target)
-            lines.append(f"**{pretty_name(s['exercise'])}**\n{fmt_sets(s['sets'])} → {tip}")
-    else:
-        lines.append("No previous session for this split yet. Log what you do and I'll track it from here.")
-    if not weighed_in:
-        lines.append(f"\n{WEIGH_IN_LINE}")
-    return "\n".join(lines)
 
 
 def weekly_volume(db: DB, start: date, end: date) -> dict[str, int]:

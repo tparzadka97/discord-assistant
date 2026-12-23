@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -282,3 +283,15 @@ def video_meta(video_id: str) -> dict:
         return {"channel": "unknown", "title": "unknown"}
     sn = items[0]["snippet"]
     return {"channel": sn.get("channelTitle", ""), "title": sn.get("title", "")}
+
+
+def thumbnail_url(video_id: str) -> str:
+    """The biggest widescreen picture the video has. The last one always exists, but it's small."""
+    base = f"https://i.ytimg.com/vi/{video_id}"
+    for name in ("maxresdefault", "hq720"):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"{base}/{name}.jpg", method="HEAD"), timeout=8):
+                return f"{base}/{name}.jpg"
+        except OSError as e:
+            log.info("no %s picture for %s: %s", name, video_id, e)
+    return f"{base}/mqdefault.jpg"

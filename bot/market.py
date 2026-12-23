@@ -61,8 +61,7 @@ class BriefEvent(BaseModel):
 
 class BriefTicker(BaseModel):
     names: list[str]     # the tally's names for it, the usual symbol first
-    short: str           # the reason in a few words, for the picture
-    reason: str          # one sentence, for the full brief
+    reason: str          # one sentence
 
 
 class BriefContent(BaseModel):
@@ -82,10 +81,10 @@ BRIEF_PROMPT = """Write today's market brief from the creator video analyses bel
 - headline: the one thing to know today, in one sentence under 18 words. Don't start with the mood; the card already shows it.
 - points: the 3 most useful things they're saying (fewer if there isn't much). lead is 2-4 words naming the point ("Rally could fade"); text is one sentence under 16 words that adds to it. Name the creator only when it's one person's call.
 - coming_up: dated events in the next week that they mention, at most 4, soonest first. when is a weekday or date ("Tue", "Jan 6"), what is under 5 words ("Inflation report, GDP"). Empty if there are none.
-- tickers: up to 8, the most useful first. Leave out any with nothing worth knowing, like a passing mention. names holds the tally name; if the tally has the same company twice, list both, the usual symbol first. short is why, in under 30 characters ("Could drop to $40K", "Cheap after the selloff"). reason is one sentence under 20 words with the specifics.
+- tickers: up to 8, the most useful first. Leave out any with nothing worth knowing, like a passing mention. names holds the tally name; if the tally has the same company twice, list both, the usual symbol first. reason is why, in one sentence under 20 words with the specifics.
 - disagreement: one sentence if two creators disagree about something, naming them. Otherwise empty.
 
-The app adds who said what and whether each ticker is bullish or bearish, so leave that out of short and reason. Report only what the creators said: no opinions of your own and no trade recommendations.
+The app adds who said what and whether each ticker is bullish or bearish, so leave that out of reason. Report only what the creators said: no opinions of your own and no trade recommendations.
 
 Today is {today}.
 
@@ -224,7 +223,7 @@ def _brief_tickers(picked: list[dict], tally: dict[str, dict]) -> list[dict]:
             continue
         used.update(names)
         rows = [tally[n] for n in names]
-        out.append({"symbol": names[0], "short": t["short"].strip().rstrip("."), "reason": t["reason"].strip(),
+        out.append({"symbol": names[0], "reason": t["reason"].strip(),
                     "stance": _stance({k: sum(r[k] for r in rows) for k in ("bullish", "bearish", "neutral")}),
                     "creators": list(dict.fromkeys(c for r in rows for c in r["creators"]))})
     return out[:MAX_TICKERS]
@@ -243,8 +242,9 @@ async def build_brief(db: DB, cfg: Config, now: datetime, hours: int = 24) -> di
         elif a is None:
             skipped.append(v["title"])
     if not items:
-        return "No market videos with transcripts in the last 24 hours." + (
-            f" No transcript yet for: {', '.join(skipped)}." if skipped else "")
+        n = len(skipped)
+        return "No market videos to sum up from the last 24 hours." + (
+            f" {n} new video{'s' * (n != 1)} didn't have a transcript yet." if n else "")
 
     tally = tally_tickers(items)
     prompt = BRIEF_PROMPT.format(today=f"{now:%A, %B %-d}", tally=json.dumps(tally, indent=1), analyses=json.dumps(items, indent=1))
@@ -277,6 +277,16 @@ def brief_text(b: dict) -> str:
 STANCE_EMOJI = {"bullish": "🟢", "bearish": "🔴", "neutral": "⚪", "mixed": "🟡"}
 
 
+def by_stance(analysis: dict) -> dict[str, list[dict]]:
+    """Every stock in the video once, as {symbol, why}, under bullish, bearish or mixed (no clear side)."""
+    groups: dict[str, dict[str, dict]] = {"bullish": {}, "bearish": {}, "mixed": {}}
+    for t in analysis.get("tickers", []) if analysis.get("is_market_content") else []:
+        symbol = t["ticker"].upper().lstrip("$")
+        groups.get(t["stance"].lower(), groups["mixed"]).setdefault(
+            symbol, {"symbol": symbol, "why": (t.get("why") or "").strip()})
+    return {stance: list(stocks.values()) for stance, stocks in groups.items() if stocks}
+
+
 def videos_awaiting_summary(db: DB, since: datetime) -> list[dict]:
     """Posted while transcripts were blocked; summary to be filled in. Older ones are given up on."""
     db.run("UPDATE yt_videos SET summary_pending = 0 WHERE summary_pending = 1 AND discovered_at < ?",
@@ -302,25 +312,6 @@ SUMMARY_COMING = "_(YouTube is temporarily blocking transcript downloads. I'll a
 
 
 NO_SUMMARY = "_(No transcript available, so no summary.)_"
-
-
-def format_video_post(video: dict, analysis: dict | None, summary_coming: bool = False) -> str:
-    tag = "💰 " if video.get("is_finance") else ""
-    head = f"{tag}**{video['channel']}** · {video['title']}"
-    if not analysis:
-        note = SUMMARY_COMING if summary_coming else NO_SUMMARY
-        return f"{head}\n{note}\n{video['url']}"
-    lines = [head, analysis.get("summary") or analysis.get("one_liner", "")]
-    if analysis.get("is_market_content"):
-        stance = (analysis.get("overall_stance") or "").lower()
-        mood = f"Mood: {stance.capitalize()} {STANCE_EMOJI.get(stance, '')}".strip()
-        lines.append(f"📊 {mood}")
-        for t in analysis.get("tickers", []):
-            why = (t.get("why") or "").strip()
-            lines.append(f"{STANCE_EMOJI.get(t['stance'].lower(), '⚪')} **{t['ticker'].upper().lstrip('$')}**"
-                         + (f": {why[:200]}" if why else ""))
-    lines.append(video["url"])
-    return "\n".join(lines)
 
 
 VIDEO_ID_RE = re.compile(r"(?:v=|youtu\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})|^([A-Za-z0-9_-]{11})$")

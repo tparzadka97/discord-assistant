@@ -72,11 +72,6 @@ async def test_backoff_caps_at_12_hours(setup):
     assert market.transcript_block(setup.db)["hours"] == 12
 
 
-def test_post_text_says_summary_is_coming(setup):
-    assert market.SUMMARY_COMING in market.format_video_post(setup.video, None, summary_coming=True)
-    assert "No transcript available" in market.format_video_post(setup.video, None)
-
-
 def test_videos_awaiting_summary_expire_after_window(setup):
     db = setup.db
     db.run("UPDATE yt_videos SET posted = 1, summary_pending = 1, message_id = 42")

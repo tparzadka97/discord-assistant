@@ -5,20 +5,20 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from bot import cards, charts, llm, main, market
+from bot import cards, llm, main, market
 from bot.config import load_config
 from bot.db import DB
-from tests.test_cards import Tap
+from tests.test_cards import Tap, labels, shown, texts, view_of
 
 WRITTEN = {
     "mood": "mixed", "headline": "Tech bounced, but reports on Wednesday could undo it.",
     "points": [{"lead": f"Point {i}.", "text": "Something useful."} for i in range(5)],
     "coming_up": [{"when": "Wed", "what": "Inflation report"}],
     "tickers": [
-        {"names": ["ANTH", "Anthropic"], "short": "Too expensive.", "reason": "It loses money."},
-        {"names": ["$NVDA"], "short": "From $46 to $40", "reason": "One likes it, one doesn't."},
-        {"names": ["GME"], "short": "Made up", "reason": "Nobody mentioned it."},
-        {"names": ["ANTHROPIC"], "short": "Again", "reason": "Already covered."},
+        {"names": ["ANTH", "Anthropic"], "reason": "It loses money."},
+        {"names": ["$NVDA"], "reason": "One likes it, one doesn't."},
+        {"names": ["GME"], "reason": "Nobody mentioned it."},
+        {"names": ["ANTHROPIC"], "reason": "Already covered."},
     ],
     "disagreement": "Ann and Bob disagree on Nvidia.",
 }
@@ -62,37 +62,27 @@ def writes(monkeypatch, *stops):
     monkeypatch.setattr(llm, "create", create)
 
 
-def test_brief_is_a_short_card_with_a_picture(bot, monkeypatch):
+def test_brief_card(bot, monkeypatch):
     add_videos(bot.db)
     writes(monkeypatch, "schema_enforcement_failed", "end_turn")  # an unusable answer is asked for again
     asyncio.run(bot.job_market_brief())
     (key, text, kw), = bot.posts
-    embed = kw["embed"]
-    assert key == "market" and not text and embed.color.value == cards.AMBER
-    assert embed.description.startswith("🟡 **Mixed** · Tech bounced") and embed.description.count("Something useful") == 3
-    assert embed.image.url == "attachment://brief.png" and kw["file"].filename == "brief.png"
-    assert embed.footer.text == "3 videos from Ann, Bob · Not financial advice"
+    card = kw["card"]
+    assert key == "market" and not text and card.color == cards.AMBER
+    assert card.sections == [
+        ["## Market brief\n-# Monday, Dec 21 · Mood: mixed", "Tech bounced, but reports on Wednesday could undo it."],
+        [f"**Point {i}**\nSomething useful." for i in range(3)],
+        ["### 🔴 Bearish", "`ANTH` It loses money."],
+        ["### 🟡 Mixed", "`NVDA` One likes it, one doesn't. _(2 creators)_"],
+        ["### Coming up", "`Wed` Inflation report"],
+        ["-# From 3 videos by Ann, Bob. Not financial advice."]]
 
-    tap = Tap(bot, kw["buttons"])
-    asyncio.run(tap(kw["buttons"][0]))
-    full = tap.private[0][1]["embed"].description
-    assert tap.private[0][1]["ephemeral"] and "🔴 **ANTH** It loses money. _(Ann)_" in full
-    assert "🟡 **NVDA** One likes it, one doesn't. _(Ann, Bob)_" in full  # who and which way come from the tally
+    tap = Tap(bot, view_of(card))
+    asyncio.run(tap("Who said what"))
+    full = shown(tap.private[0])
+    assert "`ANTH` Ann" in full and "`NVDA` Ann, Bob" in full  # who and which way come from the tally
     assert "GME" not in full and "Already covered" not in full
     assert "[Video v1](https://youtu.be/v1)" in full and "Ann and Bob disagree" in full
-
-
-def test_brief_without_a_picture_lists_the_tickers(bot, monkeypatch):
-    add_videos(bot.db)
-    writes(monkeypatch, "end_turn")
-
-    def broken(tickers):
-        raise RuntimeError("no fonts")
-    monkeypatch.setattr(charts, "brief_picture", broken)
-    asyncio.run(bot.job_market_brief())
-    kw = bot.posts[0][2]
-    assert kw["file"] is None and not kw["embed"].image
-    assert {f.name: f.value for f in kw["embed"].fields if f.inline} == {"🔴 Bearish": "ANTH", "🟡 Mixed": "NVDA"}
 
 
 def test_a_brief_that_never_finishes_is_an_error(bot, monkeypatch):
@@ -105,11 +95,29 @@ def test_a_brief_that_never_finishes_is_an_error(bot, monkeypatch):
 
 def test_quiet_day(bot):
     asyncio.run(bot.job_market_brief())
-    kw = bot.posts[0][2]
-    assert "No new videos" in kw["embed"].description and not kw["buttons"] and kw["file"] is None
+    view = view_of(bot.posts[0][2]["card"])
+    assert "No new videos" in texts(view)[1] and labels(view) == []
 
 
-def test_picture_handles_awkward_text():
-    row = lambda symbol, short, stance: {"symbol": symbol, "short": short, "stance": stance, "creators": ["A", "B"]}
-    png = charts.brief_picture([row("BTC", "From $46K to $40K_{x", "bearish"), row("ANTHROPICPBC", "long " * 40, "neutral")])
-    assert png.startswith(b"\x89PNG") and charts.brief_picture([]) is None
+def test_no_transcripts_is_said_in_a_line(bot, monkeypatch):
+    add_videos(bot.db)
+    bot.db.run("UPDATE yt_videos SET analysis = NULL")
+
+    async def none_yet(*a, **kw):
+        return None
+    monkeypatch.setattr(market, "analyze_video", none_yet)
+    asyncio.run(bot.job_market_brief())
+    assert bot.posts[0][2]["card"].sections[0][1] == (
+        "No market videos to sum up from the last 24 hours. 3 new videos didn't have a transcript yet.")
+
+
+def test_a_long_brief_still_fits():
+    row = lambda symbol, stance: {"symbol": symbol, "reason": "From $46K to $40K_{x " * 9, "stance": stance, "creators": ["A", "B"]}  # noqa: E731
+    stances = ("bullish", "bearish", "neutral", "mixed")
+    brief = {"date": "2026-12-21", "mood": "neutral", "headline": "word " * 80, "videos": [{"channel": f"{i}_" * 40} for i in range(9)],
+             "points": [{"lead": "l" * 90, "text": "t " * 300}] * 3, "coming_up": [{"when": "Tomorrow", "what": "w" * 60}] * 4,
+             "tickers": [row("ANTHROPICPBCX" * 2, st) for st in stances for _ in range(5)]}
+    view = view_of(cards.brief_card(brief, datetime(2026, 12, 21)))
+    assert view.content_length() <= 4000 and view.total_children_count <= 40 and shown(view).count("`ANTHROPICPBCXANTHROP`") == 20
+    bare = cards.brief_card({**brief, "points": [], "coming_up": [], "tickers": []}, datetime(2026, 12, 21))
+    assert len(bare.sections) == 2 and labels(view_of(bare)) == ["Who said what"]

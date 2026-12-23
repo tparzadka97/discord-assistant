@@ -138,7 +138,6 @@ class Reply:
     """What to say, plus what was logged or looked up on the way, for the cards and buttons."""
     text: str = ""
     set_ids: list[int] = field(default_factory=list)
-    workout_day: str | None = None
     meal_ids: list[int] = field(default_factory=list)
     food_day: str | None = None
     looked_up: list[str] = field(default_factory=list)
@@ -149,7 +148,6 @@ class Reply:
             return
         if tool == "log_workout":
             self.set_ids += [s["id"] for s in out["sets_logged"]]
-            self.workout_day = out["date"]
         elif tool in ("log_food", "log_saved_meal"):
             self.meal_ids += out["logged_entry_ids"]
             self.food_day = out["day"]["date"]
